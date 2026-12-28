@@ -42,6 +42,9 @@
     if (lie) add('空头支票', `第 ${lie.round} 轮，${nm(lie.from)}答应过${nm(lie.to)}，表决时却投了反对。`);
     const cheat = s.log.find(e => e.data.type === 'answer' && !e.data.honor);
     if (cheat) add('赖账', `第 ${cheat.round} 轮，${nm(cheat.seat)}不认${nm(cheat.data.holder)}手里的条子，赔了 ${cheat.data.paid} 枚。`);
+    const deals = s.history.flatMap(r => r.drafts.filter(d => d.deal && d.passed).map(d => ({ round: r.round, from: d.seat, to: d.deal.seat, n: d.deal.coins })));
+    const big = top(deals);
+    if (big && big.n >= 3) add('一票难求', `第 ${big.round} 轮，${nm(big.from)}多掏 ${big.n} 枚，才换来${nm(big.to)}点头。`);
     const no = ALL.map(i => ({ i, n: s.history.reduce((t, r) => t + r.drafts.filter(d => !d.votes[i]).length, 0) })), hard = top(no);
     if (hard.n >= 3) add('最难说话', `${nm(hard.i)}一共投了 ${hard.n} 次反对。`);
     const wise = top(sc.map(x => ({ i: x.seat, n: x.hits.length })));

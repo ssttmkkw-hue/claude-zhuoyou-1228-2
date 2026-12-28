@@ -44,13 +44,13 @@
   };
 
   // honesty 只影响嘴上的话；其余参数影响提案与表决
-  // fair 照顾最吃亏的人，thrift 省铜钱，sentiment 物归念它的人，rival 不愿别人拿太多
+  // fair 照顾最吃亏的人，thrift 省铜钱，sentiment 物归念它的人，rival 不愿别人拿太多，haggle 多爱还价
   const PERSONAS = {
-    qiulan: { key: 'qiulan', title: '大表姐', name: '秋兰', face: '兰', color: '#2f6b5e', desc: '当家，讲公道', honesty: 0.8, envy: 0.1, base: 0, consensus: 2, margin: 1, ask: 1, iou: 0, own: 0, grudge: 1, promise: 0, expose: 0, fair: 0.5, thrift: 0, sentiment: 0, rival: 0 },
-    jianguo: { key: 'jianguo', title: '二表哥', name: '建国', face: '国', color: '#7a4a21', desc: '精打细算', honesty: 0.7, envy: 0.2, base: 0.5, consensus: 0, margin: -1, ask: 3, iou: 0.3, own: 0, grudge: 1, promise: 0, expose: 0.3, fair: 0, thrift: 0.8, sentiment: 0, rival: 0 },
-    xiaoman: { key: 'xiaoman', title: '三表姐', name: '小曼', face: '曼', color: '#a0413f', desc: '念旧，藏不住话', honesty: 0.95, envy: 0.15, base: 0, consensus: 0.5, margin: 1, ask: 1, iou: 0, own: 1, grudge: 1, promise: 0, expose: 0.4, fair: 0, thrift: 0, sentiment: 0.15, rival: 0 },
-    ajie: { key: 'ajie', title: '四表弟', name: '阿杰', face: '杰', color: '#33598c', desc: '爱起哄，会许愿', honesty: 0.45, envy: 0.15, base: 0, consensus: 0, margin: 1, ask: 1, iou: 1.2, own: 0, grudge: 1, promise: 1.4, expose: 0.5, fair: 0, thrift: -0.05, sentiment: 0, rival: 0 },
-    zhixia: { key: 'zhixia', title: '小表妹', name: '知夏', face: '夏', color: '#6b4d85', desc: '安静，记仇', honesty: 0.75, envy: 0.35, base: 0, consensus: 0, margin: 1, ask: 1, iou: 0, own: 0, grudge: 2, promise: -0.4, expose: 0, fair: 0, thrift: 0, sentiment: 0, rival: 0.35 }
+    qiulan: { key: 'qiulan', haggle: 0.1, title: '大表姐', name: '秋兰', face: '兰', color: '#2f6b5e', desc: '当家，讲公道', honesty: 0.8, envy: 0.1, base: 0, consensus: 2, margin: 1, ask: 1, iou: 0, own: 0, grudge: 1, promise: 0, expose: 0, fair: 0.5, thrift: 0, sentiment: 0, rival: 0 },
+    jianguo: { key: 'jianguo', haggle: 0.7, title: '二表哥', name: '建国', face: '国', color: '#7a4a21', desc: '精打细算', honesty: 0.7, envy: 0.2, base: 0.5, consensus: 0, margin: -1, ask: 3, iou: 0.3, own: 0, grudge: 1, promise: 0, expose: 0.3, fair: 0, thrift: 0.8, sentiment: 0, rival: 0 },
+    xiaoman: { key: 'xiaoman', haggle: 0, title: '三表姐', name: '小曼', face: '曼', color: '#a0413f', desc: '念旧，藏不住话', honesty: 0.95, envy: 0.15, base: 0, consensus: 0.5, margin: 1, ask: 1, iou: 0, own: 1, grudge: 1, promise: 0, expose: 0.4, fair: 0, thrift: 0, sentiment: 0.15, rival: 0 },
+    ajie: { key: 'ajie', haggle: 0.4, title: '四表弟', name: '阿杰', face: '杰', color: '#33598c', desc: '爱起哄，会许愿', honesty: 0.45, envy: 0.15, base: 0, consensus: 0, margin: 1, ask: 1, iou: 1.2, own: 0, grudge: 1, promise: 1.4, expose: 0.5, fair: 0, thrift: -0.05, sentiment: 0, rival: 0 },
+    zhixia: { key: 'zhixia', haggle: 0.2, title: '小表妹', name: '知夏', face: '夏', color: '#6b4d85', desc: '安静，记仇', honesty: 0.75, envy: 0.35, base: 0, consensus: 0, margin: 1, ask: 1, iou: 0, own: 0, grudge: 2, promise: -0.4, expose: 0, fair: 0, thrift: 0, sentiment: 0, rival: 0.35 }
   };
   const SEATS = ['qiulan', 'jianguo', 'xiaoman', 'ajie', 'zhixia'];
 

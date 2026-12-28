@@ -1,4 +1,4 @@
-/* 混桌对战：node test/duel.js [局数] [挑战者] [陪打]
+/* 混桌对战：node test/duel.js [局数] [挑战者] [陪打] [种子前缀]
    同一批种子里轮流让一席用「挑战者」难度，其余四席用「陪打」难度；五席实力相同时胜率应为 20%。
    难度可写成 hard 或 hard:look=0,threat=0，用来单独检验某项能力。 */
 ['data', 'dialogue', 'game', 'ai'].forEach(f => require('../js/' + f + '.js'));
@@ -12,7 +12,7 @@ function level(spec) {
 const hero = level(process.argv[3] || 'hard'), rest = level(process.argv[4] || 'normal');
 let win = 0, pts = 0, avg = 0, hits = 0;
 for (let k = 0; k < N; k++) {
-  const me = k % 5, seed = 'duel' + Math.floor(k / 5), levels = G.ALL.map(i => i === me ? hero : rest);
+  const me = k % 5, seed = (process.argv[5] || 'duel') + Math.floor(k / 5), levels = G.ALL.map(i => i === me ? hero : rest);
   let s = G.createGame({ seed }); const t = A.createTable(seed, { levels });
   while (!G.isOver(s)) s = G.applyAction(s, t.next(s, -1));
   const r = s.result; if (r.winners.includes(me)) win += 1 / r.winners.length;

@@ -57,7 +57,7 @@
     const s = {
       seed: String(c.seed === undefined ? 1 : c.seed), options: c.options || {}, rngState: hashSeed(c.seed === undefined ? 1 : c.seed),
       phase: 'intermission', round: 0, rule: 'plain', rules: [], draft: 0, leader: -1, turn: -1, table: [], deck: [], proposal: null,
-      votes: {}, forced: {}, asked: [], callers: [], pendingCall: null, interjected: false, spoken: 0,
+      votes: {}, forced: {}, hagglers: [], asks: [], deal: null, asked: [], callers: [], pendingCall: null, interjected: false, spoken: 0,
       lottery: [], last: null, guesses: {}, history: [], ledger: [], log: [], result: null
     };
     const goods = shuffle(s, ITEMS.filter(i => !i.burden).map(i => i.id));
@@ -106,15 +106,25 @@
   function eligibleCalls(s, seat) {
     if (!s.proposal) return [];
     const p = s.proposal;
-    return s.ious.filter(u => u.holder === seat && u.signer !== seat && u.signer !== p.seat && !s.asked.includes(u.signer) &&
+    return s.ious.filter(u => u.holder === seat && u.signer !== seat && u.signer !== p.seat && !s.asked.includes(u.signer) && !s.forced[u.signer] &&
       !p.ious.some(t => t.id === u.id) && p.coins[u.signer] >= -3);
+  }
+
+  /* —— 还价 —— 表决前每人可以开口要提案人再添几枚；提案人最多答应一位，答应了那人就必投赞成 */
+  const MAX_ASK = 5;
+  const askCap = s => s.proposal ? Math.max(0, Math.min(MAX_ASK, s.players[s.proposal.seat].coins + s.proposal.coins[s.proposal.seat])) : 0;
+  function advanceHaggle(s) {
+    if (s.hagglers.length && askCap(s) > 0) { s.phase = 'haggle'; s.turn = s.hagglers[0]; return; }
+    s.hagglers = [];
+    if (s.asks.length) { s.phase = 'deal'; s.turn = s.proposal.seat; return; }
+    advanceCallers(s);
   }
 
   function advanceCallers(s) {
     while (s.callers.length && !eligibleCalls(s, s.callers[0]).length) s.callers.shift();
     if (s.callers.length) { s.phase = 'call'; s.turn = s.callers[0]; return; }
     s.phase = 'vote'; s.turn = -1; s.votes = {};
-    ALL.forEach(i => { if (s.forced[i]) s.votes[i] = { yes: true, say: '', reason: '还人情，必须赞成' }; });
+    ALL.forEach(i => { if (s.forced[i]) s.votes[i] = { yes: true, say: '', reason: s.deal && s.deal.seat === i ? '价钱谈妥了，必须赞成' : '还人情，必须赞成' }; });
     maybeResolve(s);
   }
   const voters = s => ALL.filter(i => i !== s.proposal.seat);
@@ -127,14 +137,14 @@
     const votes = ALL.map(i => i === p.seat ? true : s.votes[i].yes);
     order.forEach(i => {
       const v = s.votes[i];
-      log(s, i, 'say', v.say || (s.forced[i] ? `${nm(s, i)}说话算话，按条子投赞成。` : v.yes ? '我赞成。' : '我反对。'),
+      log(s, i, 'say', v.say || (s.deal && s.deal.seat === i ? '说好的价钱，我赞成。' : s.forced[i] ? `${nm(s, i)}说话算话，按条子投赞成。` : v.yes ? '我赞成。' : '我反对。'),
         { type: 'vote', yes: v.yes, forced: !!s.forced[i], draft: s.draft, payer: payers.includes(i) }, v.reason);
     });
     const yes = votes.filter(Boolean).length;
     const blockers = payers.filter(i => !votes[i]);
     const broke = ALL.filter(i => s.players[i].coins + p.coins[i] < 0), rule = ruleOf(s);
     const passed = yes >= rule.need && !blockers.length && !broke.length;
-    const unanimous = passed && yes === N;
+    const unanimous = passed && yes === N && !s.deal; // 加钱谈来的票不算家和
     let text;
     if (passed) {
       s.table.forEach((id, k) => s.players[p.alloc[k]].items.push(id));
@@ -146,13 +156,14 @@
         pay(s, p.seat, 3, '家和奖·提案人');
         text += `五人都点了头，家和奖：每人 ${rule.uni} 枚，${nm(s, p.seat)}再得 3 枚。`;
       }
+      else if (yes === N) text += '五票里有一票是加钱谈来的，没有家和奖。';
       text += haul(s, p.alloc);
       if (rule.first && s.draft === 1) { pay(s, p.seat, rule.first, rule.name); text += `赶上了饭点，${nm(s, p.seat)}得 ${rule.first} 枚。`; }
     } else if (blockers.length) text = `${blockers.map(i => nm(s, i)).join('、')}要付出却不肯画押，方案作废。`;
     else if (broke.length) text = `${broke.map(i => nm(s, i)).join('、')}付不出方案里的钱，方案作废。`;
     else text = `只有 ${yes} 票赞成，不到${rule.need === 4 ? '四' : '三'}票，${s.draft === 1 ? '一稿' : '二稿'}没过。`;
     const rec = s.history[s.history.length - 1];
-    rec.drafts.push({ seat: p.seat, alloc: p.alloc, coins: p.coins, ious: p.ious, votes, forced: ALL.filter(i => s.forced[i]), payers, passed, unanimous, text });
+    rec.drafts.push({ seat: p.seat, alloc: p.alloc, coins: p.coins, ious: p.ious, votes, forced: ALL.filter(i => s.forced[i]), asks: s.asks, deal: s.deal, payers, passed, unanimous, text });
     log(s, -1, 'result', text, { type: 'result', passed, unanimous, yes, votes, draft: s.draft, seat: p.seat, blockers });
     s.last = { passed, unanimous, draft: s.draft };
     s.turn = -1;
@@ -173,6 +184,8 @@
     if (s.phase === 'intermission' || s.phase === 'lottery') return seat === -1 ? [{ type: 'advance' }] : [];
     if (s.phase === 'speak' && s.turn === seat) return [{ type: 'speak', params: { claims: [1, 2], kinds: CLAIMS, items: s.table, maxCoins: s.players[seat].coins } }];
     if (s.phase === 'propose' && s.turn === seat) return [{ type: 'propose', params: { items: s.table, coins: s.players.map(p => p.coins), ious: s.ious } }];
+    if (s.phase === 'haggle' && s.turn === seat) return Array.from({ length: askCap(s) + 1 }, (_, n) => ({ type: 'haggle', coins: n }));
+    if (s.phase === 'deal' && s.turn === seat) return [{ type: 'deal', with: -1 }].concat(s.asks.map(x => ({ type: 'deal', with: x.seat })));
     if (s.phase === 'call' && s.turn === seat) return [{ type: 'call', iou: null }].concat(eligibleCalls(s, seat).map(u => ({ type: 'call', iou: u.id })));
     if (s.phase === 'answer' && s.turn === seat) return [{ type: 'answer', honor: true }, { type: 'answer', honor: false }];
     if (s.phase === 'vote' && seat !== s.proposal.seat && ALL.includes(seat) && !s.votes[seat]) return [{ type: 'vote', yes: true }, { type: 'vote', yes: false }];
@@ -239,9 +252,26 @@
         const p = a.proposal, err = validateProposal(s, p);
         if (err) throw new Error(err);
         s.proposal = { seat, alloc: p.alloc.slice(), coins: p.coins.map(x => x || 0), ious: p.ious.map(t => { const u = s.ious.find(x => x.id === t.id); return { id: t.id, from: u.holder, to: t.to, signer: u.signer }; }) };
-        s.asked = []; s.forced = {}; s.votes = {}; s.pendingCall = null; s.last = null;
+        s.asked = []; s.forced = {}; s.asks = []; s.deal = null; s.votes = {}; s.pendingCall = null; s.last = null;
         log(s, seat, 'action', say || '我提个方案，大家看看。', { type: 'propose', draft: s.draft, seat, items: s.table.slice(), proposal: clone(s.proposal), next: s.draft === 1 ? left(s.leader) : -1 }, a.reason);
         s.callers = ALL.map(k => left(seat, k));
+        s.hagglers = [1, 2, 3, 4].map(k => left(seat, k));
+        advanceHaggle(s);
+        break;
+      }
+      case 'haggle': {
+        const n = a.coins || 0;
+        if (!Number.isInteger(n) || n < 0 || n > askCap(s)) throw new Error('提案人添不起这么多');
+        s.hagglers.shift();
+        if (n) { s.asks.push({ seat, coins: n }); log(s, seat, 'say', say || `再添我 ${n} 枚，这票就赞成。`, { type: 'haggle', coins: n }, a.reason); }
+        advanceHaggle(s);
+        break;
+      }
+      case 'deal': {
+        const w = a.with === undefined ? -1 : a.with, x = s.asks.find(y => y.seat === w);
+        if (w !== -1 && !x) throw new Error('这个人没有还价');
+        if (x) { s.proposal.coins[w] += x.coins; s.proposal.coins[seat] -= x.coins; s.forced[w] = true; s.deal = { seat: w, coins: x.coins }; }
+        log(s, seat, 'say', say || (x ? `好，给${nm(s, w)}再添 ${x.coins} 枚。` : '价钱就这样，不添了。'), { type: 'deal', with: w, coins: x ? x.coins : 0, asks: s.asks.slice(), after: s.proposal.coins.slice() }, a.reason);
         advanceCallers(s);
         break;
       }
@@ -286,7 +316,7 @@
   }
 
   function nextRound(s) {
-    s.proposal = null; s.last = null; s.lottery = []; s.draft = 0;
+    s.proposal = null; s.last = null; s.lottery = []; s.draft = 0; s.asks = []; s.deal = null; s.forced = {};
     if (s.round >= ROUNDS) {
       s.phase = 'guess'; s.turn = -1; s.table = [];
       log(s, -1, 'system', '东西分完了。最后一件事：各自写下另外四人最放不下的是什么，猜中一个得 2 分。', { type: 'guess' });
@@ -304,7 +334,7 @@
   function drawOne(s, a, say) {
     const k = s.lottery.length;
     if (k === 0) {
-      s.proposal = null; s.last = null;
+      s.proposal = null; s.last = null; s.asks = []; s.deal = null; s.forced = {};
       if (say && ALL.includes(a.sayer)) log(s, a.sayer, 'say', say, { type: 'draw' });
     }
     const who = Math.floor(rand(s) * N), id = s.table[k];
@@ -343,7 +373,7 @@
     const me = typeof seat === 'number' ? seat : -1;
     const v = clone({
       phase: s.phase, round: s.round, rule: s.rule, draft: s.draft, leader: s.leader, turn: s.turn, table: s.table, proposal: s.proposal, forced: s.forced,
-      asked: s.asked, pendingCall: s.pendingCall, interjected: s.interjected, spoken: s.spoken, lottery: s.lottery, last: s.last,
+      asks: s.asks, deal: s.deal, askCap: askCap(s), asked: s.asked, pendingCall: s.pendingCall, interjected: s.interjected, spoken: s.spoken, lottery: s.lottery, last: s.last,
       ious: s.ious, history: s.history, ledger: s.ledger, result: s.result, options: s.options
     });
     v.me = me;
@@ -368,5 +398,5 @@
     return [s.turn];
   }
 
-  NS.game = { createGame, legalActions, applyAction, viewFor, isOver, waiting, validateProposal, payersOf, eligibleCalls, ruleOf, setBonus, worthOf, ownedBefore, modOf, valueOf, left, hashSeed, rand, ALL };
+  NS.game = { createGame, legalActions, applyAction, viewFor, isOver, waiting, validateProposal, payersOf, eligibleCalls, askCap, ruleOf, setBonus, worthOf, ownedBefore, modOf, valueOf, left, hashSeed, rand, ALL };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -31,7 +31,7 @@ p{margin:6px 0}
 .seat .more{display:none}
 .god i{font-style:normal;display:block}
 .phd{display:flex;align-items:center;gap:6px}.phd b{flex:1;font-family:var(--serif);font-size:16px}
-.chips.kinds{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}.kinds button{padding:2px 0;min-width:0;font-size:14px}
+.chips.kinds{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}.chips.kinds button{padding:2px 0;min-width:0;font-size:14px;white-space:nowrap}
 .acts{position:sticky;bottom:-8px;background:var(--card);padding:6px 0;margin-bottom:-4px}
 .seat .god{font-size:12px;color:var(--ink);line-height:1.35}
 .lead{position:absolute;top:-4px;left:-2px;background:var(--seal);color:#fff;font-size:12px;padding:0 4px;border-radius:4px}
@@ -161,9 +161,12 @@ table{border-collapse:collapse;font-size:14px;width:100%}td,th{border-bottom:1px
   .stamp{font-size:22px}
   #talk{border-top:0;border-left:1px solid var(--line)}
   #notes,#notes.open{display:block;position:static;box-shadow:none;border:0;border-left:1px solid var(--line);border-top:1px solid var(--line);max-height:42vh;overflow:auto;padding:8px 12px}
-  .nrow{display:grid;grid-template-columns:44px 1fr;align-items:center;margin:4px 0}
+  .nrow{display:grid;grid-template-columns:44px 1fr;align-items:center;margin:4px 0}.nrow .ntags,.nrow .hint{grid-column:2}
   #btnNotes{display:none}
   #dock{max-height:50vh;padding:10px max(20px,calc((100vw - 1000px)/2))}
   #ctrl{justify-content:center;gap:8px}#ctrl button{flex:0 0 96px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.mark{position:absolute;bottom:-10px;right:2px;z-index:1;line-height:15px;background:#c98a2b;color:#2a1a0c;font-size:12px;font-weight:700;padding:0 4px;border-radius:4px;animation:pop .2s ease-out}
+.mark.ok{background:var(--jade);color:#fff}.mark.off{opacity:.55}
+@keyframes pop{from{transform:scale(1.6);opacity:0}}
