@@ -58,7 +58,7 @@
       seed: String(c.seed === undefined ? 1 : c.seed), options: c.options || {}, rngState: hashSeed(c.seed === undefined ? 1 : c.seed),
       phase: 'intermission', round: 0, rule: 'plain', rules: [], draft: 0, leader: -1, turn: -1, table: [], deck: [], proposal: null,
       votes: {}, forced: {}, hagglers: [], asks: [], deal: null, asked: [], callers: [], pendingCall: null, interjected: false, spoken: 0,
-      lottery: [], last: null, guesses: {}, history: [], ledger: [], log: [], result: null
+      lottery: [], last: null, slams: ALL.map(() => true), guesses: {}, history: [], ledger: [], log: [], result: null
     };
     const goods = shuffle(s, ITEMS.filter(i => !i.burden).map(i => i.id));
     const bads = shuffle(s, ITEMS.filter(i => i.burden).map(i => i.id));
@@ -114,6 +114,7 @@
   const MAX_ASK = 5;
   const askCap = s => s.proposal ? Math.max(0, Math.min(MAX_ASK, s.players[s.proposal.seat].coins + s.proposal.coins[s.proposal.seat])) : 0;
   function advanceHaggle(s) {
+    if (ruleOf(s).fixed) s.hagglers = [];
     if (s.hagglers.length && askCap(s) > 0) { s.phase = 'haggle'; s.turn = s.hagglers[0]; return; }
     s.hagglers = [];
     if (s.asks.length) { s.phase = 'deal'; s.turn = s.proposal.seat; return; }
@@ -138,13 +139,16 @@
     order.forEach(i => {
       const v = s.votes[i];
       log(s, i, 'say', v.say || (s.deal && s.deal.seat === i ? '说好的价钱，我赞成。' : s.forced[i] ? `${nm(s, i)}说话算话，按条子投赞成。` : v.yes ? '我赞成。' : '我反对。'),
-        { type: 'vote', yes: v.yes, forced: !!s.forced[i], draft: s.draft, payer: payers.includes(i) }, v.reason);
+        { type: 'vote', yes: v.yes, slam: !!v.slam, forced: !!s.forced[i], draft: s.draft, payer: payers.includes(i) }, v.reason);
     });
-    const yes = votes.filter(Boolean).length;
+    // 拍桌子：赞成算两票，反对则再抵掉一票；亮票时才公开，不管成不成都用掉
+    const slams = order.filter(i => s.votes[i].slam), heads = votes.filter(Boolean).length;
+    const yes = Math.max(0, heads + slams.reduce((t, i) => t + (votes[i] ? 1 : -1), 0));
+    slams.forEach(i => { s.slams[i] = false; });
     const blockers = payers.filter(i => !votes[i]);
     const broke = ALL.filter(i => s.players[i].coins + p.coins[i] < 0), rule = ruleOf(s);
     const passed = yes >= rule.need && !blockers.length && !broke.length;
-    const unanimous = passed && yes === N && !s.deal; // 加钱谈来的票不算家和
+    const unanimous = passed && heads === N && !s.deal; // 加钱谈来的票不算家和
     let text;
     if (passed) {
       s.table.forEach((id, k) => s.players[p.alloc[k]].items.push(id));
@@ -156,15 +160,20 @@
         pay(s, p.seat, 3, '家和奖·提案人');
         text += `五人都点了头，家和奖：每人 ${rule.uni} 枚，${nm(s, p.seat)}再得 3 枚。`;
       }
-      else if (yes === N) text += '五票里有一票是加钱谈来的，没有家和奖。';
+      else if (heads === N) text += '五票里有一票是加钱谈来的，没有家和奖。';
       text += haul(s, p.alloc);
+      if (rule.bare) {
+        const none = ALL.filter(i => !p.alloc.includes(i)); none.forEach(i => pay(s, i, rule.bare, rule.name));
+        text += `${none.map(i => nm(s, i)).join('、')}空着手，得红包 ${rule.bare} 枚。`;
+      }
       if (rule.first && s.draft === 1) { pay(s, p.seat, rule.first, rule.name); text += `赶上了饭点，${nm(s, p.seat)}得 ${rule.first} 枚。`; }
     } else if (blockers.length) text = `${blockers.map(i => nm(s, i)).join('、')}要付出却不肯画押，方案作废。`;
     else if (broke.length) text = `${broke.map(i => nm(s, i)).join('、')}付不出方案里的钱，方案作废。`;
     else text = `只有 ${yes} 票赞成，不到${rule.need === 4 ? '四' : '三'}票，${s.draft === 1 ? '一稿' : '二稿'}没过。`;
+    if (slams.length) text = slams.map(i => `${nm(s, i)}拍了桌子，${votes[i] ? '赞成算两票' : '抵掉一票赞成'}。`).join('') + text;
     const rec = s.history[s.history.length - 1];
-    rec.drafts.push({ seat: p.seat, alloc: p.alloc, coins: p.coins, ious: p.ious, votes, forced: ALL.filter(i => s.forced[i]), asks: s.asks, deal: s.deal, payers, passed, unanimous, text });
-    log(s, -1, 'result', text, { type: 'result', passed, unanimous, yes, votes, draft: s.draft, seat: p.seat, blockers });
+    rec.drafts.push({ seat: p.seat, alloc: p.alloc, coins: p.coins, ious: p.ious, votes, slams, yes, need: rule.need, forced: ALL.filter(i => s.forced[i]), asks: s.asks, deal: s.deal, payers, passed, unanimous, text });
+    log(s, -1, 'result', text, { type: 'result', passed, unanimous, yes, votes, slams, draft: s.draft, seat: p.seat, blockers });
     s.last = { passed, unanimous, draft: s.draft };
     s.turn = -1;
     if (passed) { rec.outcome = s.draft === 1 ? 'draft1' : 'draft2'; s.phase = 'intermission'; }
@@ -188,7 +197,7 @@
     if (s.phase === 'deal' && s.turn === seat) return [{ type: 'deal', with: -1 }].concat(s.asks.map(x => ({ type: 'deal', with: x.seat })));
     if (s.phase === 'call' && s.turn === seat) return [{ type: 'call', iou: null }].concat(eligibleCalls(s, seat).map(u => ({ type: 'call', iou: u.id })));
     if (s.phase === 'answer' && s.turn === seat) return [{ type: 'answer', honor: true }, { type: 'answer', honor: false }];
-    if (s.phase === 'vote' && seat !== s.proposal.seat && ALL.includes(seat) && !s.votes[seat]) return [{ type: 'vote', yes: true }, { type: 'vote', yes: false }];
+    if (s.phase === 'vote' && seat !== s.proposal.seat && ALL.includes(seat) && !s.votes[seat]) return [{ type: 'vote', yes: true }, { type: 'vote', yes: false }].concat(s.slams[seat] ? [{ type: 'vote', yes: true, slam: true }, { type: 'vote', yes: false, slam: true }] : []);
     if (s.phase === 'guess' && ALL.includes(seat) && !s.guesses[seat]) return [{ type: 'guess', params: { targets: ALL.filter(i => i !== seat), tags: TAGS } }];
     return [];
   }
@@ -300,7 +309,8 @@
       }
       case 'vote':
         if (typeof a.yes !== 'boolean') throw new Error('请选择赞成或反对');
-        s.votes[seat] = { yes: a.yes, say, reason: a.reason || '' };
+        if (a.slam && !s.slams[seat]) throw new Error('桌子只能拍一次，已经拍过了');
+        s.votes[seat] = { yes: a.yes, slam: a.slam === true, say, reason: a.reason || '' };
         maybeResolve(s);
         break;
       case 'guess': {
@@ -373,7 +383,7 @@
     const me = typeof seat === 'number' ? seat : -1;
     const v = clone({
       phase: s.phase, round: s.round, rule: s.rule, draft: s.draft, leader: s.leader, turn: s.turn, table: s.table, proposal: s.proposal, forced: s.forced,
-      asks: s.asks, deal: s.deal, askCap: askCap(s), asked: s.asked, pendingCall: s.pendingCall, interjected: s.interjected, spoken: s.spoken, lottery: s.lottery, last: s.last,
+      asks: s.asks, deal: s.deal, askCap: askCap(s), asked: s.asked, pendingCall: s.pendingCall, interjected: s.interjected, spoken: s.spoken, lottery: s.lottery, last: s.last, slams: s.slams,
       ious: s.ious, history: s.history, ledger: s.ledger, result: s.result, options: s.options
     });
     v.me = me;

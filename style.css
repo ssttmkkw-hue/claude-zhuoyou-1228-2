@@ -170,3 +170,13 @@ table{border-collapse:collapse;font-size:14px;width:100%}td,th{border-bottom:1px
 .mark{position:absolute;bottom:-10px;right:2px;z-index:1;line-height:15px;background:#c98a2b;color:#2a1a0c;font-size:12px;font-weight:700;padding:0 4px;border-radius:4px;animation:pop .2s ease-out}
 .mark.ok{background:var(--jade);color:#fff}.mark.off{opacity:.55}
 @keyframes pop{from{transform:scale(1.6);opacity:0}}
+.palm{position:absolute;top:-6px;right:-3px;z-index:1;width:17px;height:17px;line-height:17px;border-radius:50%;background:#c98a2b;color:#2a1a0c;font-size:11px;font-weight:700;text-align:center}
+.palm.used{background:var(--line);color:var(--soft);opacity:.7;text-decoration:line-through}
+.bet{position:absolute;bottom:-8px;left:2px;z-index:1;background:var(--jade);color:#fff;font-size:12px;line-height:15px;padding:0 4px;border-radius:4px}
+.msg.slam .tx{border:2px solid var(--seal);font-weight:700}
+.slamgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:420px;margin:6px 0;text-align:center}.slamgrid button{width:100%}
+.slambox{border-top:1px dashed var(--line);margin-top:6px;padding-top:4px}
+.slambox button{border-width:2px;font-weight:600}.slamy{border-color:var(--jade);color:var(--jade)}.slamn{border-color:var(--seal);color:var(--seal)}
+.thump{animation:thump .35s ease-out}
+@keyframes thump{0%{transform:translateY(0)}20%{transform:translateY(7px) rotate(.4deg)}45%{transform:translateY(-4px) rotate(-.3deg)}70%{transform:translateY(2px)}100%{transform:none}}
+@media (min-width:900px){.palm{position:static;grid-column:3;grid-row:2;justify-self:end}.seat .sub{grid-column:2/3}.bet{bottom:-6px;left:8px}}

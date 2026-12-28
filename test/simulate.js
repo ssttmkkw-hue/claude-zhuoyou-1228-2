@@ -92,7 +92,7 @@ const total = s => s.players.reduce((t, p) => t + p.coins, 0);
   assert(yes.votes[L0].yes && !yes.ious.some(u => u.id === iou.id) && !G.legalActions(yes, L0).length);
   const no = G.applyAction(called, { type: 'answer', seat: L0, honor: false });
   assert.strictEqual(no.players[L0].coins, called.players[L0].coins - 3); assert.strictEqual(no.players[o(1)].coins, called.players[o(1)].coins + 3);
-  assert(!no.ious.some(u => u.id === iou.id) && G.legalActions(no, L0).length === 2);
+  assert(!no.ious.some(u => u.id === iou.id) && G.legalActions(no, L0).length === 4);
   // 署名人需付出超过 3 枚时条子不能用；3 枚可以
   const pc = n => { const x = Z.slice(); x[L0] = -n; x[o(1)] = n; return x; };
   assert.strictEqual(propose(s, [0, 1, 2, 3], pc(4)).phase, 'vote'); assert.strictEqual(propose(s, [0, 1, 2, 3], pc(3)).phase, 'call');
@@ -108,7 +108,7 @@ const total = s => s.players.reduce((t, p) => t + p.coins, 0);
   assert.strictEqual(G.legalActions(s, L0).length, 3);
   // 答应一位：他必投赞成，钱随方案走；没被答应的照常投票
   const d = G.applyAction(s, { type: 'deal', seat: L0, with: o(3) });
-  assert(d.votes[o(3)].yes && !G.legalActions(d, o(3)).length && G.legalActions(d, o(4)).length === 2); assert.strictEqual(d.proposal.coins[L0], -2);
+  assert(d.votes[o(3)].yes && !G.legalActions(d, o(3)).length && G.legalActions(d, o(4)).length === 4); assert.strictEqual(d.proposal.coins[L0], -2);
   let e = voteAll(d, i => i === o(1)); assert(e.last.passed); assert.strictEqual(e.players[o(3)].coins, 12); assert.strictEqual(e.players[L0].coins, 8);
   assert.deepStrictEqual(e.history[0].drafts[0].deal, { seat: o(3), coins: 2 });
   e = voteAll(d, () => true); assert(e.last.passed && !e.last.unanimous && total(e) === 50, '谈来的票不算家和');
@@ -117,6 +117,18 @@ const total = s => s.players.reduce((t, p) => t + p.coins, 0);
   // 提案人掏空了钱就没得还价；余额封顶
   const c = Z.slice(); c[L0] = -10; c[o(1)] = 10; assert.strictEqual(rawPropose(s0, plan, c).phase, 'vote');
   c[L0] = -8; c[o(1)] = 8; assert.strictEqual(G.askCap(rawPropose(s0, plan, c)), 2);
+}
+/* 拍桌子 */
+{
+  const s0 = propose(toPropose('u1'), [0, 1, 2, 3]), L0 = s0.leader, o = k => G.left(L0, k);
+  const cast = (s, k, yes, slam) => G.applyAction(s, { type: 'vote', seat: o(k), yes, slam });
+  let s = cast(s0, 1, true, true); assert.deepStrictEqual(G.viewFor(s, o(2)), G.viewFor(cast(s0, 1, false), o(2)), '亮票前不得泄露拍桌子');
+  s = cast(cast(cast(s, 2, false), 3, false), 4, false); assert(s.last.passed && !s.slams[o(1)] && s.slams[o(2)], '一人拍桌加提案人即满三票');
+  s = cast(cast(cast(cast(s0, 1, true), 2, true), 3, false, true), 4, false); assert.strictEqual(s.draft, 2, '反对拍桌抵掉一票');
+  s = passHaggle(rawPropose(s, [0, 1, 2, 3])); assert.strictEqual(G.legalActions(s, o(3)).length, 2); throws(() => cast(s, 3, true, true), /拍过/);
+  s = cast(cast(cast(cast(s0, 1, true, true), 2, true), 3, true), 4, true); assert(s.last.unanimous, '拍桌不碍家和');
+  const c = Z.slice(); c[o(1)] = -1; c[L0] = 1; s = propose(toPropose('u1'), [0, 1, 2, 3], c);
+  s = cast(cast(cast(cast(s, 1, false), 2, true, true), 3, true), 4, true); assert.strictEqual(s.draft, 2, '拍桌压不过画押');
 }
 /* 续局：任何一步存下来再读回，后面的走向一致 */
 for (let k = 0; k < 4; k++) {
@@ -144,6 +156,8 @@ for (let k = 0; k < 4; k++) {
     while (s.phase === 'lottery') s = G.applyAction(s, { type: 'advance' });
     assert.strictEqual(total(s), sum, rule);
   }
+  s = voteAll(propose(at('bare'), plan), i => i !== o(4)); assert(s.players[o(3)].coins === 13 && s.players[o(4)].coins === 13 && total(s) === 56);
+  assert.strictEqual(rawPropose(at('fixed'), plan).phase, 'vote', '一口价不还价');
   assert(!('rules' in G.viewFor(at('plain'), 0)), '不得提前看到后面的家规');
 }
 /* 公平性：换掉别人的心思与牌堆，视图与决策不变 */
@@ -175,7 +189,7 @@ for (let k = 0; k < 20; k++) {
 /* 语料下限 */
 {
   assert(L.count() >= 250);
-  ['want', 'nowant', 'offer', 'promise', 'expose', 'chat', 'propose', 'yes', 'no', 'call', 'draw', 'interject', 'haggle', 'deal', 'nodeal'].forEach(k => { assert(L.T[k].length >= 6, k); D.SEATS.forEach(p => assert(L.T[k + '|' + p].length >= 4, k + p)); });
+  ['want', 'nowant', 'offer', 'promise', 'expose', 'chat', 'propose', 'yes', 'no', 'call', 'draw', 'interject', 'haggle', 'deal', 'nodeal', 'slamyes', 'slamno'].forEach(k => { assert(L.T[k].length >= 6, k); D.SEATS.forEach(p => assert(L.T[k + '|' + p].length >= 4, k + p)); });
 }
 /* 人类座位：随机合法行动 + 部分交给「替我决定」 */
 let hs = 0;
@@ -208,11 +222,11 @@ console.log(`人类座位：50 局（每席 10 局），${hs} 步操作，全部
 assert.deepStrictEqual(play('same').acts, play('same').acts); console.log('同种子复现：一致');
 
 /* —— 平衡统计 —— */
-const st = { d1: 0, d2: 0, lot: 0, uni: 0, r: 0, win: [0, 0, 0, 0, 0], pts: [0, 0, 0, 0, 0], steps: 0, slow: 0, call: 0, honor: 0, ask: 0, deal: 0, iou: 0, short: 0, ins: 0 }, lens = [];
+const st = { d1: 0, d2: 0, lot: 0, uni: 0, r: 0, win: [0, 0, 0, 0, 0], pts: [0, 0, 0, 0, 0], steps: 0, slow: 0, call: 0, honor: 0, ask: 0, deal: 0, slam: 0, slam1: 0, flip: 0, iou: 0, short: 0, ins: 0 }, lens = [];
 for (let k = 0; k < N; k++) {
   const { s, steps, slow } = play('b' + k), says = check(s);
   says.forEach(e => { const n = [...e.text].length; if (n < 8 || n > 45) { st.short++; lens.push(e.text); } });
-  s.history.forEach(h => { st.r++; st[{ draft1: 'd1', draft2: 'd2', lottery: 'lot' }[h.outcome]]++; h.drafts.forEach(d => { if (d.unanimous) st.uni++; if (d.passed) st.iou += d.ious.length; }); });
+  s.history.forEach(h => { st.r++; st[{ draft1: 'd1', draft2: 'd2', lottery: 'lot' }[h.outcome]]++; h.drafts.forEach(d => { if (d.unanimous) st.uni++; if (d.passed) st.iou += d.ious.length; st.slam += d.slams.length; if (h.round === 1) st.slam1 += d.slams.length; if (d.slams.length && d.payers.every(i => d.votes[i]) && d.passed !== (d.votes.filter(Boolean).length >= d.need)) st.flip++; }); });
   s.log.forEach(e => { if (e.data.type === 'haggle') st.ask++; if (e.data.type === 'deal' && e.data.with >= 0) st.deal++; });
   s.log.forEach(e => { if (e.data.type === 'answer') { st.call++; if (e.data.honor) st.honor++; } });
   s.result.winners.forEach(i => st.win[i] += 1 / s.result.winners.length);
@@ -223,8 +237,9 @@ const pc = x => (x * 100).toFixed(1) + '%';
 console.log(`${N} 局（${difficulty}）全部正常终局，最长 ${st.steps} 步，单步最慢 ${st.slow.toFixed(0)}ms`);
 console.log(`一稿 ${pc(st.d1 / st.r)}  二稿 ${pc(st.d2 / st.r)}  抓阄 ${pc(st.lot / st.r)}  全票 ${pc(st.uni / st.r)}`);
 console.log('胜率 ' + D.SEATS.map((k, i) => D.PERSONAS[k].name + ' ' + pc(st.win[i] / N) + '（均 ' + st.pts[i].toFixed(1) + '）').join('  '));
-console.log(`每局还价 ${(st.ask / N).toFixed(1)} 次，谈成 ${(st.deal / N).toFixed(1)} 次`);
+console.log(`每局还价 ${(st.ask / N).toFixed(1)} 次，谈成 ${(st.deal / N).toFixed(1)} 次；拍桌子 ${(st.slam / N).toFixed(1)} 次，第一轮占 ${pc(st.slam1 / (st.slam || 1))}，扭转结果 ${(st.flip / N).toFixed(2)} 次`);
 console.log(`每局转让条子 ${(st.iou / N).toFixed(1)} 张，要求还人情 ${(st.call / N).toFixed(1)} 次，履约 ${pc(st.honor / (st.call || 1))}；台词超长/过短 ${st.short}`, lens.slice(0, 5));
+if (N >= 100) assert(st.slam1 / st.slam < 0.35, '拍桌子不该大半耗在第一轮');
 if (N >= 300 && difficulty === 'normal') {
   const a = st.d1 / st.r, l = st.lot / st.r, u = st.uni / st.r;
   assert(a >= 0.55 && a <= 0.85 && l >= 0.03 && l <= 0.15 && u >= 0.05 && u <= 0.25, '平衡未达标');

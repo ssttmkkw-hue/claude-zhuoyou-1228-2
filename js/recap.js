@@ -38,6 +38,13 @@
     if (pity.n >= 5) add('最大的遗憾', `${pity.x.name}在${nm(pity.o)}手里值 ${pity.got} 分，在${nm(pity.fan)}心里值 ${pity.best} 分。`);
     const sets = top(sc.map(x => ({ i: x.seat, n: x.setsPts, sets: x.sets })));
     if (sets.n >= 4) add('收藏家', `${nm(sets.i)}凑成${sets.sets.map(t => `${t.tag} ${t.n} 件`).join('、')}，多得 ${sets.n} 分。`);
+    // 拍桌子：优先讲真把结果翻过来的那一次
+    const bangs = s.history.flatMap(r => r.drafts.flatMap(d => {
+      const plain = d.votes.filter(Boolean).length >= d.need, flip = d.payers.every(i => d.votes[i]) && plain !== d.passed;
+      return d.slams.map(i => ({ round: r.round, i, yes: d.votes[i], passed: d.passed, seat: d.seat, n: flip && d.votes[i] === d.passed ? 1 : 0 }));
+    })), bang = top(bangs);
+    if (bang && bang.n) add('一掌定音', `第 ${bang.round} 轮，${nm(bang.i)}一拍桌子，硬是把${nm(bang.seat)}的单子${bang.yes ? '拍过了' : '拍黄了'}。`);
+    else if (bang) add('白拍一场', `第 ${bang.round} 轮，${nm(bang.i)}拍了桌子${bang.yes ? '赞成' : '反对'}，结果一点没变。`);
     const lie = brokenPromises(s)[0];
     if (lie) add('空头支票', `第 ${lie.round} 轮，${nm(lie.from)}答应过${nm(lie.to)}，表决时却投了反对。`);
     const cheat = s.log.find(e => e.data.type === 'answer' && !e.data.honor);

@@ -35,7 +35,12 @@ async function human(seen) {
     else if (ph === 'propose') { await must('帮我起草', '#dock'); if (!k) await shot('kk-draft'); await must('提交', '#dlg'); }
     else if (ph === 'haggle') await must(k % 2 ? '不还价' : '就赞成', '#dock');
     else if (ph === 'deal') await must(k % 2 ? '都不答应' : '答应', '#dock');
-    else if (ph === 'vote') await must(k % 2 ? '反对' : '赞成', '#dock');
+    else if (ph === 'vote') {
+      const can = await js('FenJia.ui.S.state.slams[FenJia.ui.S.human]');
+      assert.strictEqual(await js(`!!document.querySelector('.slambox')`), can, '拍过桌子就不该再有按钮');
+      if (k && can) { await must('拍桌子反对', '#dock'); seen.slam = (seen.slam || 0) + 1; assert.strictEqual(await js('FenJia.ui.S.state.slams[FenJia.ui.S.human]'), false); }
+      else await must(k % 2 ? '反对' : '赞成', '#dock');
+    }
     else await must('替我决定', '#dock');
   }
   throw new Error('kk 的一局打不完');
@@ -57,10 +62,13 @@ async function human(seen) {
 
   // 1. 没人动手也会自动开席，全 AI 打到结算
   await load(); await shot('start'); await noOverflow('开局页');
-  await until('!!FenJia.ui.S.state', '自动开席', 20000); await fast();
+  await until('!!FenJia.ui.S.state', '自动开席', 20000);
+  await js(`document.querySelectorAll('.seat')[2].click()`); await must('押小曼赢', '#dlg'); await noOverflow('押宝'); await shot('bet');
+  assert.strictEqual(await js('FenJia.ui.S.bet.seat'), 2); await fast();
   await until('FenJia.ui.S.ended', '全 AI 终局'); await noOverflow('结算'); await shot('result');
+  assert(await js(`document.getElementById('dlg').textContent.includes('押小曼赢')`), '结算要揭晓押宝');
   assert.strictEqual(await js(`localStorage.getItem('fenjia.save')`), 'null', '终局后不留存档');
-  console.log('自动开席，全 AI 打完一局');
+  console.log('自动开席，观战押宝，全 AI 打完一局');
 
   // 2. kk 从头坐到尾，中间刷新一次
   await must('换座位', '#dlg'); await must('知夏', '#dlg'); await must('开始', '#dlg');
@@ -72,7 +80,7 @@ async function human(seen) {
   console.log('刷新后接着打，局面一致');
   await must('笔记', '#ctrl'); await must('问问参谋', '#notes'); await shot('notes'); await must('收起', '#notes .row');
   const seen = {}; await js(`document.getElementById('notes').classList.remove('open')`); await human(seen);
-  console.log('kk 打完一局，走过的操作：' + Object.entries(seen).map(x => x.join('×')).join(' '));
+  assert(seen.slam, 'kk 应拍过一次桌子'); console.log('kk 打完一局，走过的操作：' + Object.entries(seen).map(x => x.join('×')).join(' '));
 
   // 3. 观战途中入座、离席、再入座（桌面宽度）
   await size(1280, 800); await must('换座位', '#dlg'); await must('我只观战', '#dlg'); await must('开始', '#dlg');
@@ -82,7 +90,10 @@ async function human(seen) {
   await must('入座', '#ctrl'); await must('阿杰', '#dlg'); await human(seen); console.log('中途入座、离席、再入座，打完一局');
 
   // 4. 坏存档不该卡死
-  await js(`localStorage.setItem('fenjia.save', JSON.stringify({ v: 1, state: { players: [], log: [], round: 1 }, table: {}, human: -1 }))`);
+  await js(`localStorage.setItem('fenjia.save', JSON.stringify({ v: 2, state: { players: [], log: [], round: 1 }, table: {}, human: -1 }))`);
   await load(); await must('接着上一局', '#dlg'); await until('!!FenJia.ui.S.state && FenJia.ui.S.state.players.length === 5', '坏存档改开新局'); console.log('坏存档会改开新局');
+  // 5. 旧版本的存档缺字段，不该拿来续
+  await js(`FenJia.ui.S.ended = true; localStorage.setItem('fenjia.save', JSON.stringify({ v: 1, state: { players: [1], log: [1], round: 1 }, table: {}, human: -1 }))`);
+  await load(); assert(!await js(`document.getElementById('dlg').textContent.includes('接着上一局')`), '旧版存档应作废'); console.log('旧版存档不会误续');
   assert.deepStrictEqual(errors, []); console.log('全程无报错');
 })().catch(e => { console.error(e, errors); process.exitCode = 1; }).finally(() => { chrome.kill(); setTimeout(() => { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); process.exit(); }, 500); });

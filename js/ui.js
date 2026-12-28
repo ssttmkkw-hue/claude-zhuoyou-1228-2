@@ -37,7 +37,7 @@
   /* —— 局面 —— */
   const S = {
     id: 0, state: null, shown: null, table: null, queue: [], shownLog: 0, timer: null, paused: false, awaiting: false,
-    human: -1, view: 'suspense', sawGod: false, held: false, notes: null, form: null, stick: true, ended: false, result: false,
+    human: -1, view: 'suspense', sawGod: false, held: false, bet: null, notes: null, form: null, stick: true, ended: false, result: false,
     speed: Math.max(0, Math.min(4, +store.get('speed', 1) || 0)), level: store.get('level', 'normal'), auto: !!store.get('auto', false), pickSeat: -1
   };
   if (!LEVELS.some(l => l[0] === S.level)) S.level = 'normal';
@@ -58,13 +58,13 @@
     const seats = NS.data.defaultSeats(); if (human >= 0) seats[human].human = true;
     S.state = S.shown = G.createGame({ seed, seats, options: { difficulty: S.level } });
     S.table = A.createTable(seed); S.queue = S.state.log.slice(); S.shownLog = 0;
-    S.human = human; S.view = 'suspense'; S.sawGod = false; S.paused = false; S.awaiting = false; S.form = null; S.stick = true; S.ended = false; S.held = false;
+    S.human = human; S.view = 'suspense'; S.sawGod = false; S.paused = false; S.awaiting = false; S.form = null; S.stick = true; S.ended = false; S.held = false; S.bet = null;
     S.notes = ALL.map(() => ({}));
     $('log').replaceChildren(); $('notes').classList.remove('open'); dropDlg(); renderAll(); persist(); later(250, tick);
   }
   /* —— 续局：每走一步就存在本机，刷新或误关后能接着打 —— */
-  const SAVE_V = 1;
-  function persist() { if (S.state && !S.ended) store.set('save', { v: SAVE_V, state: S.state, table: S.table.save(), human: S.human, notes: S.notes, sawGod: S.sawGod }); }
+  const SAVE_V = 2; // 规则加了字段就加一，旧存档作废重开
+  function persist() { if (S.state && !S.ended) store.set('save', { v: SAVE_V, state: S.state, table: S.table.save(), human: S.human, notes: S.notes, sawGod: S.sawGod, bet: S.bet }); }
   function savedGame() {
     const g = store.get('save', null);
     return g && g.v === SAVE_V && g.state && g.table && Array.isArray(g.state.players) && Array.isArray(g.state.log) ? g : null;
@@ -72,7 +72,7 @@
   function restore(g) {
     stopTimer(); S.id++;
     S.state = S.shown = g.state; S.table = A.createTable(g.state.seed, { saved: g.table }); S.queue = []; S.shownLog = g.state.log.length ? g.state.log[g.state.log.length - 1].id : 0;
-    Object.assign(S, { human: ALL.includes(g.human) ? g.human : -1, notes: g.notes || ALL.map(() => ({})), sawGod: !!g.sawGod, view: 'suspense', paused: false, awaiting: false, form: null, stick: true, ended: false, held: false, review: false });
+    Object.assign(S, { human: ALL.includes(g.human) ? g.human : -1, notes: g.notes || ALL.map(() => ({})), sawGod: !!g.sawGod, bet: g.bet || null, view: 'suspense', paused: false, awaiting: false, form: null, stick: true, ended: false, held: false, review: false });
     dropDlg(); renderAll(); later(250, tick);
   }
 
@@ -87,7 +87,7 @@
   function advance() {
     for (let guard = 0; guard < 30; guard++) {
       if (S.queue.length) {
-        const e = S.queue.shift(); S.shownLog = e.id; appendLog(e.id);
+        const e = S.queue.shift(); S.shownLog = e.id; appendLog(e.id); if (e.data.slam) thump();
         if (!S.queue.length && S.shown !== S.state) { S.shown = S.state; renderBoard(); }
         return e;
       }
@@ -97,6 +97,10 @@
       apply(a);
     }
     return null;
+  }
+  // 有人拍桌子，桌面跟着震一下
+  function thump() {
+    const b = $('center'); b.classList.remove('thump'); void b.offsetWidth; b.classList.add('thump');
   }
   function delayOf(e) {
     const sp = SPEEDS[S.speed][0]; if (!sp) return 0;
@@ -122,7 +126,7 @@
   const letAI = () => humanAct(S.table.decideFor(S.state, S.human));
 
   function takeSeat(i) {
-    stopTimer(); S.human = i; S.view = 'suspense'; S.awaiting = false; S.form = null; dropDlg(); renderAll(); persist(); setPaused(false);
+    stopTimer(); S.human = i; S.bet = null; S.view = 'suspense'; S.awaiting = false; S.form = null; dropDlg(); renderAll(); persist(); setPaused(false);
   }
   function leaveSeat() {
     stopTimer(); S.human = -1; S.awaiting = false; S.form = null; $('notes').classList.remove('open'); dropDlg(); renderAll(); persist(); resume();
@@ -133,6 +137,7 @@
     S.ended = true; stopTimer(); store.set('save', null); renderAll();
     const st = store.get('stats', {}) || {}; st.games = (st.games || 0) + 1;
     if (S.human >= 0) { st.mine = (st.mine || 0) + 1; if (S.state.result.winners.includes(S.human)) st.wins = (st.wins || 0) + 1; }
+    if (S.bet) { st.bets = (st.bets || 0) + 1; if (betHit()) st.betWins = (st.betWins || 0) + 1; }
     store.set('stats', st);
     renderCtrl(); showResult(st);
     autoNext();
@@ -140,6 +145,12 @@
   function autoNext() {
     if (S.ended && S.auto && !S.review) later(8000, () => start('', S.human)); else if (S.ended) stopTimer();
   }
+
+  /* —— 押宝：观战时猜谁会赢。只能在前三轮押，看过上帝视角就不算数 —— */
+  const BET_LAST = 3;
+  const canBet = () => S.human < 0 && !S.ended && !S.sawGod && !S.bet && S.shown.round <= BET_LAST;
+  const betHit = () => !!S.bet && S.state.result.winners.includes(S.bet.seat);
+  function placeBet(i) { if (!canBet()) return; S.bet = { seat: i, round: Math.max(1, S.shown.round) }; persist(); closeDlg(); renderBoard(); toast(`押了${nm(i)}赢，终局见分晓`, true); }
 
   /* —— 渲染 —— */
   function renderAll() { renderBoard(); renderLog(); renderDock(); renderCtrl(); renderNotes(); }
@@ -162,7 +173,7 @@
       : `${s.round}/5轮 ${nm(s.leader)}主事·${PHASE[s.phase] ? (s.draft === 2 && s.phase === 'propose' ? '拟二稿' : PHASE[s.phase]) : '落定'}` + (S.human >= 0 ? `·我${s.players[S.human].coins}枚` : '');
     const p = v.proposal, live = p && s.phase !== 'speak';
     const own = G.ownedBefore(v, v.round), rule = G.ruleOf(v);
-    const gain = i => packWorth(v, i, v.table.filter((_, k) => p.alloc[k] === i)) + p.coins[i];
+    const gain = i => packWorth(v, i, v.table.filter((_, k) => p.alloc[k] === i)) + p.coins[i] + slipNet(v, p, i) + (p.alloc.includes(i) ? 0 : rule.bare);
     const rb = $('rule'); rb.hidden = !v.table.length;
     if (!rb.hidden) put(rb, h('b', {}, '家规·' + rule.name), rule.desc);
     rb.classList.toggle('hot', v.rule !== 'plain');
@@ -170,9 +181,11 @@
     $('seats').replaceChildren(...v.players.map((q, i) => {
       const god = v.players[i].mind && (S.view === 'god' || i === S.human);
       const others = v.ious.filter(u => u.holder === i && u.signer !== i);
-      return h('button', { type: 'button', cls: 'seat' + (s.turn === i ? ' turn' : '') + (i === S.human ? ' me' : ''), on: () => showSeat(i), 'aria-label': `${nmk(i)}，${q.coins} 枚，${q.items.length} 件，点开详情` },
+      return h('button', { type: 'button', cls: 'seat' + (s.turn === i ? ' turn' : '') + (i === S.human ? ' me' : ''), on: () => showSeat(i), 'aria-label': `${nmk(i)}，${q.coins} 枚，${q.items.length} 件，${v.slams[i] ? '还能拍一次桌子' : '桌子已拍过'}，点开详情` },
         av(i), h('span', { cls: 'nm', style: 'color:' + per(i).color }, i === S.human ? nm(i) + '·kk' : nm(i)),
+        S.bet && S.bet.seat === i && h('span', { cls: 'bet' }, '押'),
         seatMark(v, i),
+        s.phase !== 'over' && h('span', { cls: 'palm' + (v.slams[i] ? '' : ' used'), title: v.slams[i] ? '还能拍一次桌子' : '桌子已经拍过了' }, '拍'),
         s.leader === i && s.phase !== 'over' && h('span', { cls: 'lead' }, '主'),
         h('span', { cls: 'sub' }, `${q.coins}枚 ${q.items.length}件` + (others.length ? ` 条${others.length}` : '')),
         h('span', { cls: 'more' }, q.items.length ? q.items.map(id => ITEMS[id].name).join('、') : '还没分到东西', others.length ? `；持${others.map(u => nm(u.signer)).join('、')}的条子` : ''),
@@ -209,6 +222,10 @@
     if (v.forced[i]) return h('span', { cls: 'mark ok' }, '必赞成');
     return x ? h('span', { cls: 'mark' + (v.phase === 'haggle' || v.phase === 'deal' ? '' : ' off') }, `要${x.coins}枚`) : null;
   }
+  // 方案里的条子给某人带来几分：收到别人署名的 +1，交出去的 −1。照办之后条子已经易手，所以先认方案里记的 from
+  function slipNet(v, p, i) {
+    return p.ious.reduce((n, t) => { const u = v.ious.find(x => x.id === t.id) || t; return u.signer === i ? n : n + (t.to === i ? 1 : 0) - ((t.from === undefined ? u.holder : t.from) === i ? 1 : 0); }, 0);
+  }
   // 某人一次拿到若干件的价值，含成套与补贴
   function packWorth(v, i, ids) {
     const have = G.ownedBefore(v, v.round)[i].slice(); let t = 0;
@@ -232,9 +249,9 @@
   function entryEl(e) {
     const d = e.data, god = S.view === 'god' && e.reason;
     if (e.seat < 0) return h('div', { cls: 'sys' + (d.type === 'round' ? ' round' : e.kind === 'result' ? ' res' : '') }, e.text);
-    return h('div', { cls: 'msg' + (e.seat === S.human ? ' mine' : '') }, av(e.seat), h('div', { cls: 'bd' },
+    return h('div', { cls: 'msg' + (e.seat === S.human ? ' mine' : '') + (d.slam ? ' slam' : '') }, av(e.seat), h('div', { cls: 'bd' },
       h('div', { cls: 'who' }, nmk(e.seat) + (d.type === 'interject' ? ' 插话' : d.type === 'propose' ? (d.draft === 1 ? ' 提一稿' : ' 提二稿') : d.type === 'call' ? ' 要还人情' : d.type === 'haggle' ? ` 还价 +${d.coins}` : d.type === 'deal' ? (d.with < 0 ? ' 不添' : ` 答应${nm(d.with)} +${d.coins}`) : ''),
-        d.type === 'vote' && h('span', { cls: 'vote ' + (d.yes ? 'y' : 'n') }, d.yes ? '赞成' : '反对')),
+        d.type === 'vote' && h('span', { cls: 'vote ' + (d.yes ? 'y' : 'n') }, (d.slam ? '拍桌子' : '') + (d.yes ? '赞成' + (d.slam ? ' ×2' : '') : '反对' + (d.slam ? '，再抵一票' : '')))),
       h('div', { cls: 'tx' }, e.text),
       d.type === 'propose' && h('div', { cls: 'sheet' }, d.items.map((id, k) => h('div', {}, `${ITEMS[id].name} → ${nm(d.proposal.alloc[k])}`)), h('div', {}, moneyText(d.proposal))),
       god && h('div', { cls: 'why' }, '心里想：' + e.reason)));
@@ -299,12 +316,11 @@
     const mind = v.players[S.human].mind;
     const got = v.table.filter((_, k) => p.alloc[k] === S.human);
     const have = G.ownedBefore(v, v.round)[S.human], parts = got.map(id => `${ITEMS[id].name} ${sgn(G.valueOf(mind, id)) || 0}`);
-    const extra = G.setBonus(have.concat(got)) - G.setBonus(have), haul = got.some(id => ITEMS[id].burden) ? G.ruleOf(v).haul : 0;
-    if (extra) parts.push(`成套 +${extra}`); if (haul) parts.push(`补贴 +${haul}`);
+    const extra = G.setBonus(have.concat(got)) - G.setBonus(have), haul = got.some(id => ITEMS[id].burden) ? G.ruleOf(v).haul : 0, bare = got.length || p.alloc.includes(-1) ? 0 : G.ruleOf(v).bare;
+    if (extra) parts.push(`成套 +${extra}`); if (haul) parts.push(`补贴 +${haul}`); if (bare) parts.push(`空手红包 +${bare}`);
     if (p.coins[S.human]) parts.push(`铜钱 ${sgn(p.coins[S.human])}`);
-    const inn = p.ious.filter(t => t.to === S.human && v.ious.find(u => u.id === t.id).signer !== S.human).length, out = p.ious.filter(t => v.ious.find(u => u.id === t.id).holder === S.human && v.ious.find(u => u.id === t.id).signer !== S.human).length;
-    if (inn) parts.push(`人情条 +${inn}`); if (out) parts.push(`人情条 −${out}`);
-    const sum = got.reduce((t, id) => t + G.valueOf(mind, id), 0) + extra + haul + p.coins[S.human] + inn - out;
+    const slips = slipNet(v, p, S.human); if (slips) parts.push(`人情条 ${sgn(slips)}`);
+    const sum = got.reduce((t, id) => t + G.valueOf(mind, id), 0) + extra + haul + bare + p.coins[S.human] + slips;
     return { sum, text: parts.length ? parts.join('，') : '什么都没有' };
   };
   function showPropose() {
@@ -390,10 +406,19 @@
     return [h('h2', {}, `${nm(c.holder)}拿出你的条子，要你赞成`), voteInfo(v),
       h('div', { cls: 'row' }, btn('履约，投赞成', () => humanAct({ type: 'answer', honor: true, say: `${nm(c.holder)}，条子我认，这票赞成。` }), 'main'), btn(`赖账，赔 ${Math.min(G.ruleOf(v).pen, v.players[S.human].coins)} 枚`, () => humanAct({ type: 'answer', honor: false, say: `${nm(c.holder)}，这回不行，铜钱你拿着。` }), 'no'), aiBtn())];
   }
-  const castVote = yes => humanAct({ type: 'vote', yes, say: yes ? '我看可以，这字我签。' : '这个分法我不能签。' });
+  const castVote = (yes, slam) => humanAct({ type: 'vote', yes, slam: !!slam, say: slam ? (yes ? '（一拍桌子）这份单子我撑到底，赞成！' : '（一拍桌子）这么分我死活不认，反对！') : yes ? '我看可以，这字我签。' : '这个分法我不能签。' });
   function dockVote(v) {
     return [h('h2', {}, `表决${nm(v.proposal.seat)}的${v.draft === 1 ? '一' : '二'}稿，别人都写好了`), voteInfo(v),
-      h('div', { cls: 'row' }, btn('赞成', () => castVote(true), 'main', { title: '快捷键 Y' }), btn('反对', () => castVote(false), 'no', { title: '快捷键 N' }), aiBtn())];
+      h('div', { cls: 'row' }, btn('赞成', () => castVote(true), 'main', { title: '快捷键 Y' }), btn('反对', () => castVote(false), 'no', { title: '快捷键 N' }), aiBtn()),
+      slamRow(v)];
+  }
+  // 拍桌子：一局一次。胜算只按公开言行估计，和探口风是同一套
+  function slamRow(v) {
+    if (!v.slams[S.human]) return h('p', { cls: 'hint' }, '你这一局的桌子已经拍过了。');
+    const o = S.table.chances(S.state, S.human), pc = x => `${Math.round(x * 20) * 5}%`;
+    return h('div', { cls: 'slambox' }, h('div', { cls: 'hint' }, '拍桌子一局只能用一次：赞成算两票，反对则再抵掉一票。估计通过的机会：'),
+      h('div', { cls: 'slamgrid' }, h('div', {}, btn('拍桌子赞成', () => castVote(true, true), 'slamy', { title: '快捷键 Shift+Y' }), h('div', { cls: 'hint' }, `${pc(o.yes)} → ${pc(o.slamYes)}`)),
+        h('div', {}, btn('拍桌子反对', () => castVote(false, true), 'slamn', { title: '快捷键 Shift+N' }), h('div', { cls: 'hint' }, `${pc(o.no)} → ${pc(o.slamNo)}`))));
   }
   function dockGuess() {
     const f = S.form = S.form && S.form.type === 'guess' ? S.form : { type: 'guess', guess: Object.fromEntries(others().map(i => [i, TAGS.find(t => S.notes[i][t] === 'love')])) };
@@ -430,9 +455,9 @@
   function closeDlg() { const d = $('dlg'), f = dlgClose; dlgClose = null; if (d.open) d.close(); if (f) f(); }
   function dropDlg() { dlgClose = null; closeDlg(); }
   $('dlg').addEventListener('cancel', e => { e.preventDefault(); closeDlg(); });
-  function toast(t) {
+  function toast(t, ok) {
     const host = $('dlg').open ? $('dlg') : document.body, old = document.querySelector('.toast'); if (old) old.remove();
-    const e = h('div', { cls: 'toast', role: 'alert', style: 'position:fixed;left:50%;top:60px;transform:translateX(-50%);background:#a8322a;color:#fff;padding:8px 16px;border-radius:8px;z-index:9' }, t);
+    const e = h('div', { cls: 'toast', role: 'alert', style: 'position:fixed;left:50%;top:60px;width:max-content;max-width:90vw;transform:translateX(-50%);background:' + (ok ? '#2f6b5e' : '#a8322a') + ';color:#fff;padding:8px 16px;border-radius:8px;z-index:9' }, t);
     host.append(e); setTimeout(() => e.remove(), 2600);
   }
 
@@ -478,13 +503,14 @@
         h('li', {}, '主事人提一稿：四件东西归谁，铜钱和人情条怎么动。'),
         h('li', {}, '还价：其余四人可以开口要提案人再添 1 到 5 枚。提案人最多答应一位，答应了那人就必投赞成；钱等通过了才付。'),
         h('li', {}, '其余四人同时表决，连主事人在内满三票就通过，马上照办。'),
+        h('li', {}, '拍桌子：每人一局一次，和投票一起写下，亮票时才揭晓。赞成算两票，反对则再抵掉一票赞成；不管成不成都算用掉。拍得再响，也抵不过该画押的人不肯签。'),
         h('li', {}, '谁出钱出条子谁画押：付出的人投反对，整份方案作废。'),
         h('li', {}, '一稿没过，主事人左手边的人提二稿；二稿也没过就抓阄，每人付 1 枚茶水钱。'),
         h('li', {}, '五票全数赞成有家和奖：每人 2 枚，提案人再得 3 枚。靠加钱谈来的票不算。')),
       h('h3', {}, '家规'), h('p', {}, '第一轮照常。从第二轮起每轮翻一张家规，只管这一轮：'), h('ul', {}, Object.entries(NS.data.RULES).filter(x => x[0] !== 'plain').map(x => h('li', {}, h('b', {}, x[1].name), '：' + x[1].desc))),
       h('h3', {}, '人情条'), h('p', {}, '每人开局有 10 枚铜钱和 2 张自己署名的条子，条子只能写进方案送出去。表决前，持条人可以要求署名人还人情：要么这次必投赞成，要么赔 3 枚。用过就撕。署名人在方案里要付超过 3 枚时，不能用条子逼他。'),
       h('h3', {}, '算分'), h('p', {}, '物件的个人价值 + 成套 + 每枚铜钱 1 分 + 手里别人的条子每张 1 分 + 知心奖（终局猜中一人的深念得 2 分）。平分先比知心奖，再比物件数。'),
-      h('h3', {}, '观战与入座'), h('p', {}, '默认五席都是 AI，可以暂停、单步、调速、重开。“悬念 / 上帝”切换是否看见每人的心思。点“入座”或任意一位表亲可以中途接管，点自己的座位能离席交还 AI。'), h('p', {}, '键盘：空格暂停，→ 单步，N 开关笔记；轮到你表决时 Y 赞成、N 反对；轮到你还价时按 1 到 5 开价，0 不还价。牌局存在本机，刷新后能接着打。')
+      h('h3', {}, '观战与入座'), h('p', {}, '默认五席都是 AI，可以暂停、单步、调速、重开。“悬念 / 上帝”切换是否看见每人的心思。点“入座”或任意一位表亲可以中途接管，点自己的座位能离席交还 AI。'), h('p', {}, '光看不过瘾，可以在前三轮点开一位表亲，押 TA 赢，终局揭晓。看过上帝视角就不能押，入座后押宝作废。'), h('p', {}, '键盘：空格暂停，→ 单步，N 开关笔记；轮到你表决时 Y 赞成、N 反对，按住 Shift 就是拍桌子；轮到你还价时按 1 到 5 开价，0 不还价。牌局存在本机，刷新后能接着打。')
     ], null, { onClose: () => { if (back) back(); else if (S.ended) autoNext(); } });
   }
 
@@ -500,7 +526,7 @@
       setText(q.items) && h('p', {}, '成套：' + setText(q.items)),
       h('h3', {}, '手里的人情条'), h('p', {}, us.length ? us.map(u => u.signer === i ? '自己署名' : nm(u.signer) + '署名').join('、') : '没有。'),
       S.human < 0 && !S.ended && S.sawGod && h('p', { cls: 'err' }, '你已看过隐藏信息，接管后会比别人知道得多。')
-    ], !S.ended && h('div', { cls: 'row' }, S.human < 0 && btn(`接管${P.name}的位子`, () => takeSeat(i), 'main'), S.human === i && btn('离席，交还 AI', () => { if (resumeAfter) S.paused = false; leaveSeat(); renderCtrl(); }, 'no'), S.human >= 0 && S.human !== i && h('span', { cls: 'hint' }, '想换位子，先从自己的座位离席。')), { onClose: back });
+    ], !S.ended && h('div', { cls: 'row' }, S.human < 0 && btn(`接管${P.name}的位子`, () => takeSeat(i), 'main'), canBet() && btn(`押${P.name}赢`, () => placeBet(i)), S.bet && S.human < 0 && h('span', { cls: 'hint' }, `这一局押了${nm(S.bet.seat)}赢。`), S.human === i && btn('离席，交还 AI', () => { if (resumeAfter) S.paused = false; leaveSeat(); renderCtrl(); }, 'no'), S.human >= 0 && S.human !== i && h('span', { cls: 'hint' }, '想换位子，先从自己的座位离席。')), { onClose: back });
   }
 
   function showSit() {
@@ -519,7 +545,7 @@
     openDlg('分家记录', [
       s.history.length ? s.history.map(r => h('div', { cls: 'score' }, h('b', {}, `第 ${r.round} 轮，${nm(r.leader)}主事${r.outcome ? '：' + OUT[r.outcome] : ''}`), r.rule !== 'plain' && h('span', { cls: 'hint' }, ` 家规·${G.ruleOf(r).name}`),
         r.drafts.map((d, k) => h('div', { cls: 'sheet' }, h('div', {}, `${k ? '二稿' : '一稿'}（${nm(d.seat)}）：` + r.items.map((id, n) => `${ITEMS[id].name}归${nm(d.alloc[n])}`).join('，') + '。' + moneyText(d)),
-          h('div', { cls: 'hint' }, '赞成：' + ALL.filter(i => d.votes[i]).map(nm).join('、') + '。反对：' + (ALL.filter(i => !d.votes[i]).map(nm).join('、') || '无') + '。' + (d.deal ? `还价谈成：${nm(d.deal.seat)}多得 ${d.deal.coins} 枚。` : '')))),
+          h('div', { cls: 'hint' }, '赞成：' + ALL.filter(i => d.votes[i]).map(nm).join('、') + '。反对：' + (ALL.filter(i => !d.votes[i]).map(nm).join('、') || '无') + '。' + (d.slams.length ? `拍桌子：${d.slams.map(nm).join('、')}，折合 ${d.yes} 票。` : '') + (d.deal ? `还价谈成：${nm(d.deal.seat)}多得 ${d.deal.coins} 枚。` : '')))),
         r.lottery && h('div', { cls: 'sheet' }, '抓阄：' + r.items.map((id, n) => `${ITEMS[id].name}归${nm(r.lottery[n])}`).join('，') + '。'))) : h('p', {}, '第一轮还没落定。'),
       h('h3', {}, '铜钱账'),
       h('div', { cls: 'tw' }, h('table', {}, h('tr', {}, h('th', {}, '轮'), ['谁', '增减', '缘由'].map(x => h('th', {}, x))), s.ledger.map(l => h('tr', {}, h('td', {}, l.round), h('td', {}, nm(l.seat)), h('td', {}, sgn(l.delta)), h('td', {}, l.why))))),
@@ -534,6 +560,7 @@
     const ck = h('input', { type: 'checkbox' }); ck.checked = S.auto; ck.addEventListener('change', () => { S.auto = ck.checked; S.review = false; store.set('auto', S.auto); autoNext(); });
     const acts = NS.recap.recap(s);
     openDlg(r.reason, [
+      S.bet && h('p', { cls: 'say' }, `你在第 ${S.bet.round} 轮押${nm(S.bet.seat)}赢：${betHit() ? '押中了！' : `没押中，${nm(S.bet.seat)}第 ${r.ranking.indexOf(S.bet.seat) + 1}。`}累计押中 ${st.betWins || 0}/${st.bets || 0} 次。`),
       acts.length > 0 && h('div', { cls: 'recap' }, h('h3', {}, '这一局的几幕'), acts.map(a => h('div', { cls: 'act' }, h('b', {}, a.title), h('span', {}, a.text)))),
       r.ranking.map((i, n) => {
         const x = r.scores[i], m = s.players[i].mind;
@@ -561,7 +588,7 @@
   document.addEventListener('keydown', e => {
     if (!S.state || $('dlg').open || e.ctrlKey || e.metaKey || e.altKey || e.repeat || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     const k = e.key.toLowerCase(), voting = S.awaiting && S.human >= 0 && S.state.phase === 'vote';
-    if (voting && (k === 'y' || k === 'n')) castVote(k === 'y');
+    if (voting && (k === 'y' || k === 'n')) castVote(k === 'y', e.shiftKey && S.state.slams[S.human]);
     else if (S.awaiting && S.human >= 0 && S.state.phase === 'haggle' && /^[0-5]$/.test(k)) { if (+k <= G.askCap(S.state)) askFor(+k); }
     else if (k === ' ' && e.target.tagName !== 'BUTTON' && !S.ended) setPaused(!S.paused);
     else if (k === 'arrowright' && !S.ended) $('btnStep').click();

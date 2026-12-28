@@ -30,8 +30,8 @@
   // 成套：同一标签的旧物凑到两件 +2，三件及以上共 +5；累赘也算件数
   const setPts = n => n >= 3 ? 5 : n === 2 ? 2 : 0;
 
-  // 家规：第一轮照常，之后每轮翻一张。tea 茶水钱，uni 家和奖，pen 赖账赔付，haul 领累赘的补贴，need 通过票数，first 一稿通过时主事人所得
-  const BASE = { name: '照常', desc: '三票通过，抓阄每人付 1 枚。', tea: 1, uni: 2, pen: 3, haul: 0, need: 3, first: 0 };
+  // 家规：第一轮照常，之后每轮翻一张。tea 茶水钱，uni 家和奖，pen 赖账赔付，haul 领累赘的补贴，need 通过票数，first 一稿通过时主事人所得，bare 方案通过时空手者的红包，fixed 不许还价
+  const BASE = { name: '照常', desc: '三票通过，抓阄每人付 1 枚。', tea: 1, uni: 2, pen: 3, haul: 0, need: 3, first: 0, bare: 0, fixed: false };
   const rule = o => Object.assign({}, BASE, o);
   const RULES = {
     plain: BASE,
@@ -40,7 +40,9 @@
     ink: rule({ name: '白纸黑字', desc: '拿条子要人情时，赖账要赔 5 枚。', pen: 5 }),
     junkman: rule({ name: '收旧货的上门', desc: '谁领走累赘，谁得 3 枚补贴。', haul: 3 }),
     witness: rule({ name: '老邻居作证', desc: '这一轮要四票赞成才算数。', need: 4 }),
-    early: rule({ name: '赶在饭点前', desc: '一稿就通过，主事人得 3 枚。', first: 3 })
+    early: rule({ name: '赶在饭点前', desc: '一稿就通过，主事人得 3 枚。', first: 3 }),
+    bare: rule({ name: '空手红包', desc: '方案通过时，一件没分到的人各得 3 枚。', bare: 3 }),
+    fixed: rule({ name: '一口价', desc: '这一轮不许还价，单子写完直接表决。', fixed: true })
   };
 
   // honesty 只影响嘴上的话；其余参数影响提案与表决
@@ -50,7 +52,7 @@
     jianguo: { key: 'jianguo', haggle: 0.7, title: '二表哥', name: '建国', face: '国', color: '#7a4a21', desc: '精打细算', honesty: 0.7, envy: 0.2, base: 0.5, consensus: 0, margin: -1, ask: 3, iou: 0.3, own: 0, grudge: 1, promise: 0, expose: 0.3, fair: 0, thrift: 0.8, sentiment: 0, rival: 0 },
     xiaoman: { key: 'xiaoman', haggle: 0, title: '三表姐', name: '小曼', face: '曼', color: '#a0413f', desc: '念旧，藏不住话', honesty: 0.95, envy: 0.15, base: 0, consensus: 0.5, margin: 1, ask: 1, iou: 0, own: 1, grudge: 1, promise: 0, expose: 0.4, fair: 0, thrift: 0, sentiment: 0.15, rival: 0 },
     ajie: { key: 'ajie', haggle: 0.4, title: '四表弟', name: '阿杰', face: '杰', color: '#33598c', desc: '爱起哄，会许愿', honesty: 0.45, envy: 0.15, base: 0, consensus: 0, margin: 1, ask: 1, iou: 1.2, own: 0, grudge: 1, promise: 1.4, expose: 0.5, fair: 0, thrift: -0.05, sentiment: 0, rival: 0 },
-    zhixia: { key: 'zhixia', haggle: 0.2, title: '小表妹', name: '知夏', face: '夏', color: '#6b4d85', desc: '安静，记仇', honesty: 0.75, envy: 0.35, base: 0, consensus: 0, margin: 1, ask: 1, iou: 0, own: 0, grudge: 2, promise: -0.4, expose: 0, fair: 0, thrift: 0, sentiment: 0, rival: 0.35 }
+    zhixia: { key: 'zhixia', haggle: 0.2, title: '小表妹', name: '知夏', face: '夏', color: '#6b4d85', desc: '安静，记仇', honesty: 0.75, envy: 0.35, base: 0, consensus: 0, margin: 1, ask: 1, iou: 0, own: 0, grudge: 2, promise: -0.4, expose: 0, fair: 0, thrift: 0, sentiment: 0, rival: 0.2 }
   };
   const SEATS = ['qiulan', 'jianguo', 'xiaoman', 'ajie', 'zhixia'];
 

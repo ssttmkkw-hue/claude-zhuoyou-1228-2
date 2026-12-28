@@ -13,14 +13,15 @@
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   // style 性情左右决定的力度；ask 开口还价的顾虑
   // read 按「换作是我会怎么说」反推心思的比重；look 盘算二稿会怎样的比重；deep 逐种心思核算头几名方案
+  // wary 高手眼界高，估别人点头时要多打几分折扣；guard 数票时提防别人拍桌子；nerve 拍桌子的胆识，太高会在头两轮就把唯一一次用掉
   // temp 手滑程度；threat 提防领先者的力度；want / own / seen 是从台词、自留、表决里读心思的力度
   const LEVEL = {
-    easy: { style: 1, ask: 1.6, read: 0, look: 0, deep: 0, temp: 1.2, threat: 0, want: 0.25, own: 0.35, seen: 0.5 },
-    normal: { style: 1, ask: 1.6, read: 0, look: 0, deep: 0, temp: 0.6, threat: 0.15, want: 0.45, own: 0.15, seen: 0.4 },
-    hard: { style: 0.7, ask: 0.9, read: 0.85, look: 0.8, deep: 24, temp: 0.15, threat: 0.3, want: 0.7, own: 0.1, seen: 0.35 }
+    easy: { style: 1, ask: 1.6, read: 0, look: 0, deep: 0, wary: 0, guard: 0, nerve: 0.15, temp: 1.2, threat: 0, want: 0.25, own: 0.35, seen: 0.5 },
+    normal: { style: 1, ask: 1.6, read: 0, look: 0, deep: 0, wary: 0, guard: 0, nerve: 0.1, temp: 0.6, threat: 0.15, want: 0.45, own: 0.15, seen: 0.4 },
+    hard: { style: 0.7, ask: 0.9, read: 0.85, look: 0.8, deep: 24, wary: 1.2, guard: 1, nerve: 0.2, temp: 0.15, threat: 0.3, want: 0.7, own: 0.1, seen: 0.35 }
   };
   const levelOf = view => LEVEL[(view.options || {}).difficulty] || LEVEL.normal;
-  const TUNE = { base: 0, voteT: 2, estT: 1.7, vote: 0, trust: 0.4 };
+  const TUNE = { base: 0, voteT: 2, estT: 1.7, vote: 0, trust: 0.4, slam: 1.2 };
 
   function createMemory(seat) {
     return {
@@ -92,7 +93,7 @@
   function readGain(mem, view, who, slope, shift) {
     const p = mem.prop, tags = p.items.map(TI), faces = p.items.map(i => ITEMS[i].face + (ITEMS[i].burden ? p.rule.haul : 0));
     const sets = tags.map(t => setGain(p.cnt[who], [t])), setGot = setGain(p.cnt[who], tags.filter((_, k) => p.alloc[k] === who));
-    const extra = p.coins[who] + iouNet(p, view.ious, who, p.round), plus = p.next === who ? 2 : 0;
+    const extra = p.coins[who] + iouNet(p, view.ious, who, p.round) + (p.alloc.includes(who) ? 0 : p.rule.bare), plus = p.next === who ? 2 : 0;
     bump(mem.w[who], m => {
       let g = extra + setGot, tot = 0;
       for (let k = 0; k < 4; k++) { const v = faces[k] + m[tags[k]]; tot += v + sets[k]; if (p.alloc[k] === who) g += v; }
@@ -163,7 +164,7 @@
       } else if (d.type === 'vote') {
         const p = mem.prop, who = e.seat;
         if (who !== me && !d.forced) {
-          readGain(mem, view, who, (d.yes ? 1 : -1) * L.seen, 0);
+          readGain(mem, view, who, (d.yes ? 1 : -1) * L.seen * (d.slam ? 1.6 : 1), d.slam ? (d.yes ? 1.5 : -1.5) : 0);
         }
         const pr = mem.promises.find(x => x.from === who && x.to === p.seat);
         if (pr) {
@@ -174,8 +175,9 @@
           }
         }
         if (p.seat === me && who !== me && d.yes && !d.forced) feel(who, 0.3 / P.grudge);
+        if (p.seat === me && d.slam) { feel(who, d.yes ? 1 : -1); note(e.round, who, name(who) + (d.yes ? '拍着桌子替我撑腰' : '拍着桌子反对我'), !d.yes); }
       } else if (d.type === 'result' && d.passed) {
-        const p = mem.prop; let best = 0, got = p.coins[me] + iouNet(p, view.ious, me, p.round), any = false, bestId = -1;
+        const p = mem.prop; let best = 0, got = p.coins[me] + iouNet(p, view.ious, me, p.round) + (p.alloc.includes(me) ? 0 : p.rule.bare), any = false, bestId = -1;
         p.alloc.forEach((o, k) => { if (o === me) { any = true; const v = G.valueOf(mind, p.items[k]) + setGain(p.cnt[me], [TI(p.items[k])]); got += v; if (v > best) { best = v; bestId = p.items[k]; } } });
         if (best >= 6) { feel(p.seat, best >= 9 ? 2 : 1); mood('smug', e.round); if (p.seat !== me) note(e.round, p.seat, `${name(p.seat)}把${ITEMS[bestId].name}分给我`, false); }
         else if (!any && got <= 0 && p.seat !== me) { feel(p.seat, -1); mood('angry', e.round); note(e.round, p.seat, name(p.seat) + '把我晾在一边', true); }
@@ -206,7 +208,7 @@
     const next = view.draft === 1 ? G.left(view.leader) : -1;
     const lot = ALL.map(i => worth[i].reduce((a, b) => a + b, 0) / 5 - Math.min(rule.tea, view.players[i].coins));
     const base = ALL.map(i => lot[i] + (i === next ? 2 : 0) + TUNE.base);
-    const cx = { style: L.style, me, mind, mods, items, tags, cnt, val, worth, base, next, rule, draft: view.draft, threat: threats(view, mem, L), dup: new Set(tags).size < tags.length };
+    const cx = { style: L.style, me, mind, mods, items, tags, cnt, val, worth, base, next, rule, wary: L.wary, hot: L.guard ? ALL.map(i => i !== me && view.slams[i] && !(view.forced || {})[i]) : null, round: view.round, draft: view.draft, threat: threats(view, mem, L), dup: new Set(tags).size < tags.length };
     base[me] += P.base;
     if (next >= 0 && next !== me && mem.affinity[next] <= -1.5) base[me] -= 1;
     if (mem.emotion === 'anxious') base[me] -= 0.15 * Math.abs(base[me]);
@@ -239,6 +241,7 @@
       const got = [], one = []; for (let k = 0; k < 4; k++) if (p.alloc[k] === i) { got.push(cx.tags[k]); one.push(setGain(cx.cnt[i], [cx.tags[k]])); }
       s += setGain(cx.cnt[i], got) - one.reduce((a, b) => a + b, 0);
     }
+    if (first < 0) s += cx.rule.bare;
     return p.ious.length ? s + iouNet(p, view.ious, i, view.round) : s;
   }
 
@@ -253,6 +256,9 @@
     return list[list.length - 1];
   }
 
+  // 手里还有一次拍桌子的人，点头或摇头时真拍下去的大致比例，按轮次（自对弈统计）
+  const SLAM_RATE = { yes: [0, 0, 0.02, 0.08, 0.25], no: [0.04, 0.07, 0.18, 0.38, 0.55] };
+
   /* —— 提案搜索 —— */
   // 每位表亲对提案人的牵连：欠条、许诺、本轮出价。整轮搜索只算一次
   function leanings(view, mem, me) {
@@ -264,13 +270,42 @@
   }
   // 某人点头的机会。deep 时对 120 种心思逐一核算再平均，比拿平均心思去算更准
   function nod(mem, cx, p, i, g, mine, deep) {
-    const envy = 0.15 * Math.max(0, mine - g);
+    const envy = 0.15 * Math.max(0, mine - g) + cx.wary;
     if (!deep) return sig((g - cx.base[i] - envy) / TUNE.estT);
     const w = mem.w[i], mean = cx.mods[i], coef = [0, 0, 0, 0, 0, 0]; let s = 0, off = g - cx.base[i] - envy;
     for (let k = 0; k < 4; k++) coef[cx.tags[k]] += (p.alloc[k] === i ? 1 : 0) - 0.2;
     for (let t = 0; t < 6; t++) off -= coef[t] * mean[t];
     for (let n = 0; n < 120; n++) { if (w[n] < 1e-4) continue; let x = off; for (let t = 0; t < 6; t++) if (coef[t]) x += coef[t] * COMBOS[n].m[t]; s += w[n] * sig(x / 1.3); }
     return s;
+  }
+  // 各人点头的机会给定时，方案通过的机会；edge 是我自己拍桌子带来的票数增减
+  // cx.hot 记着谁还没拍过桌子：点头的可能多算一票，摇头的可能再抵掉一票
+  function passOf(cx, p, acc, edge) {
+    let pay = 1, d = new Array(16).fill(0); d[5 + (edge || 0)] = 1; // 下标 5 是零票
+    for (const i of ALL) {
+      const a = acc[i], hot = cx.hot && cx.hot[i] && a < 1, y2 = hot ? a * SLAM_RATE.yes[cx.round - 1] : 0, n2 = hot ? (1 - a) * SLAM_RATE.no[cx.round - 1] : 0, e = new Array(16).fill(0);
+      const must = p.coins[i] < 0 || p.ious.some(t => t.from === i); // 付出的人摇头就作废，不必再数票
+      if (must) pay *= a;
+      const q = must && a ? 1 / a : 1;
+      for (let k = 0; k < 16; k++) { if (!d[k]) continue; e[k + 1] += d[k] * (a - y2) * q; if (y2) e[k + 2] += d[k] * y2 * q; if (!must) { e[k] += d[k] * (1 - a - n2); if (n2) e[k - 1] += d[k] * n2; } }
+      d = e;
+    }
+    let s = 0; for (let k = 5 + cx.rule.need; k < 16; k++) s += d[k];
+    return pay * s;
+  }
+  // 站在投票人的位子上看这份方案：我点头、摇头、拍桌子各有几成会过
+  function odds(view, mem, cx) {
+    const p = view.proposal, theirs = gainOf(cx, p, p.seat, view), deep = levelOf(view).deep;
+    const acc = ALL.map(i => i === p.seat || view.forced[i] ? 1 : i === cx.me ? 0 : nod(mem, cx, p, i, gainOf(cx, p, i, view), theirs, deep));
+    const f = (mine, edge) => passOf(cx, p, acc.map((a, i) => i === cx.me && i !== p.seat ? mine : a), edge);
+    return { at: f, yes: f(1), no: f(0), slamYes: f(1, 1), slamNo: f(0, -1) };
+  }
+  // 要不要拍桌子：只有一次，越早用越可惜；拍了能多扭转几分结果才拍
+  function chooseSlam(view, mem, j, yes, rng, temp) {
+    const L = levelOf(view); if (!L.nerve || !view.slams[mem.seat] || (yes ? j.net <= 0 : j.net >= 0)) return null;
+    const o = odds(view, mem, j.cx), swing = yes ? o.slamYes - o.yes : o.no - o.slamNo;
+    const cost = TUNE.slam * (0.15 + 0.85 * (ROUNDS - view.round) / (ROUNDS - 1)), u = L.nerve * Math.abs(j.net) * swing - cost;
+    return swing > 0.03 && rng() < sig(u / (0.3 * temp)) ? `拍桌子能多扳回 ${Math.round(swing * 100)}% 的胜算` : null;
   }
   // o.sure 已锁定赞成的人；o.doubt 开过价而没被答应的人；o.deep 细算
   function evalProposal(view, mem, P, cx, p, o) {
@@ -294,7 +329,7 @@
       else for (let k = 4; k >= 0; k--) dist[k] = dist[k] * (1 - a) + (k ? dist[k - 1] * a : 0);
     }
     let enough = 0; for (let k = Math.max(0, cx.rule.need - 1 - nPay); k < 5; k++) enough += dist[k];
-    const pass = pay * enough;
+    const pass = opt.deep && cx.hot ? passOf(cx, p, acc) : pay * enough;
     let bonus = 0;
     ALL.forEach(i => { if (i !== me) bonus += 0.05 * mem.affinity[i] * P.grudge * clamp(gain[i], -4, 8); });
     p.alloc.forEach((o, k) => { if (o === me && cx.mods[me][cx.tags[k]] > 3) bonus += P.own; });
@@ -319,6 +354,7 @@
       const alloc = [code % 5, Math.floor(code / 5) % 5, Math.floor(code / 25) % 5, Math.floor(code / 125)];
       const g = [0, 0, 0, 0, 0];
       alloc.forEach((o, k) => { g[o] += cx.worth[o][k]; });
+      if (cx.rule.bare) for (const i of ALL) if (!alloc.includes(i)) g[i] += cx.rule.bare;
       const bid = [0, 0, 0, 0, 0]; let bids = false;
       mem.offers.forEach(o => { if (o.round === view.round && o.seat !== me) { const k = cx.items.indexOf(o.item); if (k >= 0 && alloc[k] === o.seat) { bid[o.seat] = Math.min(o.coins, coins[o.seat]); bids = true; } } });
       const gap = ALL.map(i => cx.base[i] + P.margin - g[i]);
@@ -401,17 +437,8 @@
   /* —— 还价 —— */
   // 开多少：要得越多越可能被回绝；提案人越缺我这一票，越敢开口
   function chooseAsk(view, mem, P, rng, temp) {
-    const j = judge(view, mem, P), cx = j.cx, me = cx.me, p = view.proposal, q = p.seat;
-    const passIf = mine => {
-      let pay = 1, d = [1, 0, 0, 0, 0], sure = 1;
-      ALL.forEach(i => {
-        if (i === q) return;
-        const a = i === me ? mine : nod(mem, cx, p, i, gainOf(cx, p, i, view), j.theirs, levelOf(view).deep);
-        if (p.coins[i] < 0 || p.ious.some(t => t.from === i)) { pay *= a; sure++; } else for (let k = 4; k >= 0; k--) d[k] = d[k] * (1 - a) + (k ? d[k - 1] * a : 0);
-      });
-      let s = 0; for (let k = Math.max(0, cx.rule.need - sure); k < 5; k++) s += d[k];
-      return pay * s;
-    };
+    const j = judge(view, mem, P), cx = j.cx, q = view.proposal.seat;
+    const passIf = odds(view, mem, cx).at;
     const yes = sig(j.net / (0.6 * TUNE.voteT)), now = passIf(yes), deal = passIf(1), cold = passIf(0.35), room = j.theirs - cx.base[q];
     const list = [{ n: 0, u: now * j.net + levelOf(view).ask - P.haggle, a: 1 }];
     for (let n = 1; n <= view.askCap; n++) {
@@ -544,8 +571,9 @@
       let yes = rng() < sig(j.net / (temp * TUNE.voteT));
       if (j.pays && j.net < 0) yes = false;
       const w = whyVote(view, mem, j, yes, rng);
-      return { action: { type: 'vote', seat: me, yes }, say: talk(yes ? 'yes' : 'no', { 理由: w.text, 目标: S[view.proposal.seat].name }),
-        reason: `收益 ${j.mine.toFixed(1)}，底线 ${j.cx.base[me].toFixed(1)}，净值 ${j.net.toFixed(1)}${j.promised ? '（许过诺）' : ''}` };
+      const slam = chooseSlam(view, mem, j, yes, rng, temp), act = { type: 'vote', seat: me, yes }; if (slam) act.slam = true;
+      return { action: act, say: talk((slam ? 'slam' : '') + (yes ? 'yes' : 'no'), { 理由: w.text, 目标: S[view.proposal.seat].name }),
+        reason: `${slam ? slam + '；' : ''}收益 ${j.mine.toFixed(1)}，底线 ${j.cx.base[me].toFixed(1)}，净值 ${j.net.toFixed(1)}${j.promised ? '（许过诺）' : ''}` };
     }
     if (view.phase === 'guess') {
       const guess = {};
@@ -619,12 +647,17 @@
       const r = evalProposal(view, mem, P, context(view, mem, P), { alloc: p.alloc, coins: p.coins, ious }, Object.assign({ deep: true }, o));
       return { acc: r.acc, pass: r.pass };
     }
+    // 投票前掂量胜算：同样只凭这一席看得到的信息
+    function chances(state, seat) {
+      const view = viewOf(state, seat), mem = mems[seat]; observe(view, mem);
+      return odds(view, mem, context(view, mem, PERSONAS[view.players[seat].persona]));
+    }
     // 参谋：凭公开言行，猜每位表亲最念什么
     function guessFor(state, seat) {
       const view = viewOf(state, seat), mem = mems[seat]; observe(view, mem);
       return ALL.map(i => { const d = estimate(mem.w[i]).deep, p = Math.max(...d); return { tag: TAGS[d.indexOf(p)], p }; });
     }
-    return { next, decideFor, guessFor, preview, sound, save, mems, speech };
+    return { next, decideFor, guessFor, preview, sound, chances, save, mems, speech };
   }
   function closing(state) {
     const st = { rngState: G.hashSeed('end|' + state.seed) }, rng = () => G.rand(st), sp = D.createSpeech(), rk = state.result.ranking;
