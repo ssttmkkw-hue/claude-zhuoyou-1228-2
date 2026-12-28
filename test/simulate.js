@@ -1,7 +1,7 @@
 /* 无头测试：node test/simulate.js 500 [easy|normal|hard] */
 const assert = require('assert');
-['data', 'dialogue', 'game', 'ai'].forEach(f => require('../js/' + f + '.js'));
-const { game: G, ai: A, data: D, dialogue: L } = globalThis.FenJia;
+['data', 'dialogue', 'game', 'ai', 'recap'].forEach(f => require('../js/' + f + '.js'));
+const { game: G, ai: A, data: D, dialogue: L, recap: R } = globalThis.FenJia;
 const N = +process.argv[2] || 200, difficulty = process.argv[3] || 'normal';
 const { ITEMS } = D, ALL = G.ALL;
 
@@ -28,6 +28,8 @@ function check(s) {
   });
   assert.deepStrictEqual(s.players.flatMap(p => p.items).sort((a, b) => a - b), ITEMS.map(i => i.id));
   assert(s.result.winners.length >= 1);
+  assert.deepStrictEqual(G.ownedBefore(s, 9).map(x => x.slice().sort()), s.players.map(p => p.items.slice().sort()), '公开历史应能推出归属');
+  const r = R.recap(s); assert(r.length <= 6 && r.every(x => x.title && !/undefined|NaN/.test(x.text)));
   s.log.forEach(e => { assert(!/[{}]|undefined|NaN/.test(e.text), e.text); });
   const says = s.log.filter(e => e.data.type && ['speak', 'vote', 'propose', 'call', 'answer', 'interject'].includes(e.data.type) && e.seat >= 0);
   says.forEach((e, i) => { if (i) assert(!(says[i - 1].text === e.text), '连续重复：' + e.text); });
@@ -93,6 +95,26 @@ const total = s => s.players.reduce((t, p) => t + p.coins, 0);
   const pc = n => { const x = Z.slice(); x[L0] = -n; x[o(1)] = n; return x; };
   assert.strictEqual(propose(s, [0, 1, 2, 3], pc(4)).phase, 'vote'); assert.strictEqual(propose(s, [0, 1, 2, 3], pc(3)).phase, 'call');
 }
+/* 成套与家规 */
+{
+  assert.strictEqual(G.setBonus([]), 0); assert.strictEqual(G.setBonus([0, 1]), 2); assert.strictEqual(G.setBonus([0, 1, 2]), 5); assert.strictEqual(G.setBonus([0, 1, 2, 16]), 5);
+  const mind = { deep: '吃食', light: '手艺', hate: '书信' };
+  assert.strictEqual(G.worthOf(mind, [0], 1), 11); assert.strictEqual(G.worthOf(mind, [0, 1], 2), 13); assert.strictEqual(G.worthOf(mind, [], 16, D.RULES.junkman), 3);
+  const at = rule => { const s = toPropose('u1'); s.rule = s.history[0].rule = rule; return s; };
+  const L0 = at('plain').leader, o = k => G.left(L0, k), plan = [L0, o(1), o(2), o(2)];
+  let s = voteAll(propose(at('witness'), plan), i => i !== o(3) && i !== o(4)); assert.strictEqual(s.draft, 2, '三票不够');
+  s = voteAll(propose(at('witness'), plan), i => i !== o(4)); assert(s.last.passed && !s.last.unanimous);
+  s = voteAll(propose(at('birthday'), plan), () => true); assert.strictEqual(total(s), 50 + 23);
+  s = voteAll(propose(at('early'), plan), i => i !== o(4)); assert.strictEqual(s.players[L0].coins, 13);
+  s = voteAll(propose(voteAll(propose(at('early'), plan), () => false), plan), i => i !== o(4)); assert(s.last.passed && total(s) === 50, '二稿没有饭点奖');
+  s = voteAll(propose(at('junkman'), plan), i => i !== o(4)); assert.strictEqual(s.players[o(2)].coins, 13);
+  for (const [rule, sum] of [['tea', 35], ['junkman', 48]]) {
+    s = voteAll(propose(voteAll(propose(at(rule), plan), () => false), plan), () => false);
+    while (s.phase === 'lottery') s = G.applyAction(s, { type: 'advance' });
+    assert.strictEqual(total(s), sum, rule);
+  }
+  assert(!('rules' in G.viewFor(at('plain'), 0)), '不得提前看到后面的家规');
+}
 /* 公平性：换掉别人的心思与牌堆，视图与决策不变 */
 for (let k = 0; k < 20; k++) {
   const { acts } = play('fair' + k); let s = G.createGame({ seed: 'fair' + k, options: { difficulty } });
@@ -100,7 +122,7 @@ for (let k = 0; k < 20; k++) {
     if (s.phase !== 'over' && G.waiting(s)[0] >= 0) {
       const me = G.waiting(s)[0], x = JSON.parse(JSON.stringify(s));
       ALL.forEach(i => { if (i !== me) x.players[i].mind = { deep: '玩物', light: '吃食', hate: '相片' }; });
-      x.deck = []; x.rngState = 7; Object.keys(x.votes).forEach(v => { if (+v !== me && !x.forced[v]) x.votes[v].yes = !x.votes[v].yes; });
+      x.deck = []; x.rules = []; x.rngState = 7; Object.keys(x.votes).forEach(v => { if (+v !== me && !x.forced[v]) x.votes[v].yes = !x.votes[v].yes; });
       assert.deepStrictEqual(G.viewFor(x, me), G.viewFor(s, me));
       if (k < 3) assert.deepStrictEqual(A.createTable('z').decideFor(x, me), A.createTable('z').decideFor(s, me));
     }
@@ -127,7 +149,7 @@ for (let k = 0; k < 20; k++) {
 /* 人类座位：随机合法行动 + 部分交给「替我决定」 */
 let hs = 0;
 function randomHuman(rng) {
-  const R = n => Math.floor(rng() * n);
+  const R = n => Math.floor(rng() * n); // 随机整数
   return (s, me, table) => {
     hs++;
     if (rng() < 0.2) return table.decideFor(s, me);

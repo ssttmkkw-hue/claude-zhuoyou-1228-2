@@ -1,7 +1,7 @@
 /* 规则引擎：纯函数，不碰 DOM、不碰 AI */
 (function (root) {
   const NS = root.FenJia = root.FenJia || {};
-  const { TAGS, MODS, ITEMS, ROUNDS, N } = NS.data;
+  const { TAGS, MODS, ITEMS, RULES, setPts, ROUNDS, N } = NS.data;
   const ALL = [0, 1, 2, 3, 4];
   const clone = o => JSON.parse(JSON.stringify(o));
 
@@ -30,6 +30,24 @@
   const nm = (s, i) => s.players[i].name;
   const modOf = (mind, tag) => mind.deep === tag ? MODS.deep : mind.light === tag ? MODS.light : mind.hate === tag ? MODS.hate : 0;
   const valueOf = (mind, id) => ITEMS[id].face + modOf(mind, ITEMS[id].tag);
+  const ruleOf = s => RULES[s.rule] || RULES.plain;
+  const tagCount = (items, tag) => items.reduce((n, id) => n + (ITEMS[id].tag === tag ? 1 : 0), 0);
+  const setBonus = items => TAGS.reduce((t, g) => t + setPts(tagCount(items, g)), 0);
+  // 单独得到这一件时的价值：面值 + 心思 + 成套增量 + 累赘补贴
+  function worthOf(mind, owned, id, rule) {
+    const n = tagCount(owned, ITEMS[id].tag);
+    return valueOf(mind, id) + setPts(n + 1) - setPts(n) + (ITEMS[id].burden ? (rule || RULES.plain).haul : 0);
+  }
+  // 某一轮开始前各人名下的东西，只用公开历史推出
+  function ownedBefore(v, round) {
+    const own = ALL.map(() => []);
+    v.history.forEach(r => {
+      if (r.round >= round || !r.outcome) return;
+      const to = r.lottery || r.drafts[r.drafts.length - 1].alloc;
+      r.items.forEach((id, k) => own[to[k]].push(id));
+    });
+    return own;
+  }
   const left = (seat, k) => (seat + (k === undefined ? 1 : k)) % N;
 
   function createGame(cfg) {
@@ -38,13 +56,14 @@
     if (seats.length !== N) throw new Error('本游戏固定五人入席');
     const s = {
       seed: String(c.seed === undefined ? 1 : c.seed), options: c.options || {}, rngState: hashSeed(c.seed === undefined ? 1 : c.seed),
-      phase: 'intermission', round: 0, draft: 0, leader: -1, turn: -1, table: [], deck: [], proposal: null,
+      phase: 'intermission', round: 0, rule: 'plain', rules: [], draft: 0, leader: -1, turn: -1, table: [], deck: [], proposal: null,
       votes: {}, forced: {}, asked: [], callers: [], pendingCall: null, interjected: false, spoken: 0,
       lottery: [], last: null, guesses: {}, history: [], ledger: [], log: [], result: null
     };
     const goods = shuffle(s, ITEMS.filter(i => !i.burden).map(i => i.id));
     const bads = shuffle(s, ITEMS.filter(i => i.burden).map(i => i.id));
     for (let r = 0; r < ROUNDS; r++) s.deck.push(goods.slice(r * 3, r * 3 + 3).concat(bads[r]));
+    s.rules = ['plain'].concat(shuffle(s, Object.keys(RULES).filter(k => k !== 'plain')).slice(0, ROUNDS - 1));
     s.players = seats.map(p => {
       const t = shuffle(s, TAGS);
       return { name: p.name, persona: p.persona, human: !!p.human, mind: { deep: t[0], light: t[1], hate: t[2] }, coins: 10, items: [] };
@@ -113,8 +132,8 @@
     });
     const yes = votes.filter(Boolean).length;
     const blockers = payers.filter(i => !votes[i]);
-    const broke = ALL.filter(i => s.players[i].coins + p.coins[i] < 0);
-    const passed = yes >= 3 && !blockers.length && !broke.length;
+    const broke = ALL.filter(i => s.players[i].coins + p.coins[i] < 0), rule = ruleOf(s);
+    const passed = yes >= rule.need && !blockers.length && !broke.length;
     const unanimous = passed && yes === N;
     let text;
     if (passed) {
@@ -123,13 +142,15 @@
       p.ious.forEach(t => { const u = s.ious.find(x => x.id === t.id); u.holder = t.to; u.since = s.round; });
       text = `${s.draft === 1 ? '一稿' : '二稿'}通过，${yes} 票赞成，当场照办。`;
       if (unanimous) {
-        ALL.forEach(i => pay(s, i, 2, '家和奖'));
+        ALL.forEach(i => pay(s, i, rule.uni, '家和奖'));
         pay(s, p.seat, 3, '家和奖·提案人');
-        text += `五人都点了头，家和奖：每人 2 枚，${nm(s, p.seat)}再得 3 枚。`;
+        text += `五人都点了头，家和奖：每人 ${rule.uni} 枚，${nm(s, p.seat)}再得 3 枚。`;
       }
+      text += haul(s, p.alloc);
+      if (rule.first && s.draft === 1) { pay(s, p.seat, rule.first, rule.name); text += `赶上了饭点，${nm(s, p.seat)}得 ${rule.first} 枚。`; }
     } else if (blockers.length) text = `${blockers.map(i => nm(s, i)).join('、')}要付出却不肯画押，方案作废。`;
     else if (broke.length) text = `${broke.map(i => nm(s, i)).join('、')}付不出方案里的钱，方案作废。`;
-    else text = `只有 ${yes} 票赞成，不到三票，${s.draft === 1 ? '一稿' : '二稿'}没过。`;
+    else text = `只有 ${yes} 票赞成，不到${rule.need === 4 ? '四' : '三'}票，${s.draft === 1 ? '一稿' : '二稿'}没过。`;
     const rec = s.history[s.history.length - 1];
     rec.drafts.push({ seat: p.seat, alloc: p.alloc, coins: p.coins, ious: p.ious, votes, forced: ALL.filter(i => s.forced[i]), payers, passed, unanimous, text });
     log(s, -1, 'result', text, { type: 'result', passed, unanimous, yes, votes, draft: s.draft, seat: p.seat, blockers });
@@ -138,6 +159,12 @@
     if (passed) { rec.outcome = s.draft === 1 ? 'draft1' : 'draft2'; s.phase = 'intermission'; }
     else if (s.draft === 1) { startDraft(s, 2, left(s.leader)); }
     else { s.phase = 'lottery'; s.lottery = []; }
+  }
+  function haul(s, alloc) {
+    const n = ruleOf(s).haul, k = s.table.findIndex(id => ITEMS[id].burden);
+    if (!n || k < 0) return '';
+    pay(s, alloc[k], n, ruleOf(s).name);
+    return `${nm(s, alloc[k])}领走${ITEMS[s.table[k]].name}，得补贴 ${n} 枚。`;
   }
   function startDraft(s, d, seat) { s.draft = d; s.phase = 'propose'; s.turn = seat; }
 
@@ -234,7 +261,7 @@
         s.ious = s.ious.filter(x => x.id !== c.iou);
         let paid = 0;
         if (honor) s.forced[seat] = true;
-        else { paid = Math.min(3, s.players[seat].coins); pay(s, seat, -paid, '赖账赔付'); pay(s, c.holder, paid, '赖账赔付'); }
+        else { paid = Math.min(ruleOf(s).pen, s.players[seat].coins); pay(s, seat, -paid, '赖账赔付'); pay(s, c.holder, paid, '赖账赔付'); }
         log(s, seat, 'action', say || (honor ? '行，人情我还。' : '这回不行，钱你拿着。'), { type: 'answer', honor, paid, signer: seat, holder: c.holder }, a.reason);
         log(s, -1, 'system', honor ? `${nm(s, seat)}履约，本次必投赞成，条子撕掉。` : `${nm(s, seat)}赖账，赔给${nm(s, c.holder)} ${paid} 枚，条子撕掉。`, { type: 'note' });
         s.pendingCall = null;
@@ -265,12 +292,13 @@
       log(s, -1, 'system', '东西分完了。最后一件事：各自写下另外四人最放不下的是什么，猜中一个得 2 分。', { type: 'guess' });
       return;
     }
-    s.round++;
+    s.round++; s.rule = s.rules[s.round - 1];
     s.leader = left(s.firstLeader, s.round - 1);
     s.table = s.deck[s.round - 1].slice();
     s.phase = 'speak'; s.turn = left(s.leader); s.interjected = false; s.spoken = 0;
-    s.history.push({ round: s.round, leader: s.leader, items: s.table.slice(), drafts: [], outcome: '', lottery: null });
+    s.history.push({ round: s.round, rule: s.rule, leader: s.leader, items: s.table.slice(), drafts: [], outcome: '', lottery: null });
     log(s, -1, 'system', `第 ${s.round} 轮，${nm(s, s.leader)}主事。桌上是${s.table.map(i => ITEMS[i].name).join('、')}。`, { type: 'round', items: s.table.slice(), leader: s.leader });
+    if (s.rule !== 'plain') log(s, -1, 'system', `今天的家规：${ruleOf(s).name}。${ruleOf(s).desc}`, { type: 'rule', rule: s.rule });
   }
 
   function drawOne(s, a, say) {
@@ -283,8 +311,8 @@
     s.lottery.push(who); s.players[who].items.push(id);
     log(s, -1, 'result', `抓阄：${ITEMS[id].name}，归${nm(s, who)}。`, { type: 'lot', item: id, seat: who });
     if (s.lottery.length === 4) {
-      ALL.forEach(i => pay(s, i, -Math.min(1, s.players[i].coins), '茶水钱'));
-      log(s, -1, 'system', '阄抓完了，每人付 1 枚茶水钱，没有的就免了。', { type: 'tea' });
+      ALL.forEach(i => pay(s, i, -Math.min(ruleOf(s).tea, s.players[i].coins), '茶水钱'));
+      log(s, -1, 'system', `阄抓完了，每人付 ${ruleOf(s).tea} 枚茶水钱，不够的有多少付多少。${haul(s, s.lottery)}`, { type: 'tea' });
       const rec = s.history[s.history.length - 1];
       rec.outcome = 'lottery'; rec.lottery = s.lottery.slice();
       s.phase = 'intermission';
@@ -295,9 +323,11 @@
     const scores = s.players.map((p, i) => {
       const items = p.items.map(id => ({ id, face: ITEMS[id].face, mod: modOf(p.mind, ITEMS[id].tag), value: valueOf(p.mind, id) }));
       const itemPts = items.reduce((t, x) => t + x.value, 0);
+      const sets = TAGS.map(tag => ({ tag, n: tagCount(p.items, tag) })).filter(x => x.n > 1).map(x => ({ tag: x.tag, n: x.n, pts: setPts(x.n) }));
+      const setsPts = sets.reduce((t, x) => t + x.pts, 0);
       const ious = s.ious.filter(u => u.holder === i && u.signer !== i).length;
       const hits = ALL.filter(j => j !== i && s.guesses[i][j] === s.players[j].mind.deep);
-      return { seat: i, items, itemPts, coins: p.coins, ious, hits, insight: hits.length * 2, total: itemPts + p.coins + ious + hits.length * 2 };
+      return { seat: i, items, itemPts, sets, setsPts, coins: p.coins, ious, hits, insight: hits.length * 2, total: itemPts + setsPts + p.coins + ious + hits.length * 2 };
     });
     const cmp = (a, b) => b.total - a.total || b.insight - a.insight || b.items.length - a.items.length;
     const rank = scores.slice().sort(cmp);
@@ -312,7 +342,7 @@
     const all = seat === 'god' || s.phase === 'over';
     const me = typeof seat === 'number' ? seat : -1;
     const v = clone({
-      phase: s.phase, round: s.round, draft: s.draft, leader: s.leader, turn: s.turn, table: s.table, proposal: s.proposal, forced: s.forced,
+      phase: s.phase, round: s.round, rule: s.rule, draft: s.draft, leader: s.leader, turn: s.turn, table: s.table, proposal: s.proposal, forced: s.forced,
       asked: s.asked, pendingCall: s.pendingCall, interjected: s.interjected, spoken: s.spoken, lottery: s.lottery, last: s.last,
       ious: s.ious, history: s.history, ledger: s.ledger, result: s.result, options: s.options
     });
@@ -338,5 +368,5 @@
     return [s.turn];
   }
 
-  NS.game = { createGame, legalActions, applyAction, viewFor, isOver, waiting, validateProposal, payersOf, eligibleCalls, modOf, valueOf, left, hashSeed, rand, ALL };
+  NS.game = { createGame, legalActions, applyAction, viewFor, isOver, waiting, validateProposal, payersOf, eligibleCalls, ruleOf, setBonus, worthOf, ownedBefore, modOf, valueOf, left, hashSeed, rand, ALL };
 })(typeof window !== 'undefined' ? window : globalThis);

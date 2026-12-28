@@ -1,7 +1,7 @@
 /* AI：信念、底线、提案搜索、表决、人格。只接收 viewFor 的结果。 */
 (function (root) {
   const NS = root.FenJia = root.FenJia || {};
-  const { TAGS, ITEMS, PERSONAS, ROUNDS, cn } = NS.data;
+  const { TAGS, ITEMS, PERSONAS, RULES, setPts, ROUNDS, cn } = NS.data;
   const G = NS.game, D = NS.dialogue, ALL = G.ALL;
 
   // 120 种「深念、浅念、嫌弃」组合
@@ -11,13 +11,19 @@
   const TI = id => TAGS.indexOf(ITEMS[id].tag);
   const sig = x => 1 / (1 + Math.exp(-x));
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-  const TEMP = { easy: 1.2, normal: 0.6, hard: 0.25 };
-  const TUNE = { base: 0, voteT: 2, estT: 1.7, vote: 0 };
+  // temp 手滑程度；threat 提防领先者的力度；want / own / seen 是从台词、自留、表决里读心思的力度
+  const LEVEL = {
+    easy: { temp: 1.2, threat: 0, want: 0.25, own: 0.35, seen: 0.5 },
+    normal: { temp: 0.6, threat: 0.15, want: 0.45, own: 0.15, seen: 0.4 },
+    hard: { temp: 0.15, threat: 0.8, want: 0.7, own: 0.1, seen: 0.35 }
+  };
+  const levelOf = view => LEVEL[(view.options || {}).difficulty] || LEVEL.normal;
+  const TUNE = { base: 0, voteT: 2, estT: 1.7, vote: 0, trust: 0.4 };
 
   function createMemory(seat) {
     return {
       seat, last: 0, w: ALL.map(() => COMBOS.map(() => 1 / 120)), honesty: [0.7, 0.7, 0.7, 0.7, 0.7],
-      affinity: [0, 0, 0, 0, 0], events: [], promises: [], exposed: [], prop: null, lastSpeaker: -1,
+      affinity: [0, 0, 0, 0, 0], events: [], promises: [], offers: [], exposed: [], prop: null, lastSpeaker: -1,
       emotion: 'calm', moodRound: 0, cost: null
     };
   }
@@ -38,12 +44,24 @@
   const iouCost = (u, seat, round) => u.signer === seat ? 0.4 + 1.1 * (ROUNDS - round) / 4 : iouGain(round);
   function iouNet(p, ious, seat, round) {
     let v = 0;
-    p.ious.forEach(t => { if (t.to === seat && t.signer !== seat) v += iouGain(round); if (t.from === seat) v -= iouCost(t, seat, round); });
+    p.ious.forEach(t => { if (t.to === seat) v += t.signer === seat ? iouCost(t, seat, round) : iouGain(round); if (t.from === seat) v -= iouCost(t, seat, round); });
     return v;
   }
 
+  // 一次拿到若干件时的成套加分；cnt 是各标签已有件数
+  function setGain(cnt, tags) {
+    let s = 0;
+    for (let a = 0; a < tags.length; a++) {
+      let n = cnt[tags[a]]; for (let b = 0; b < a; b++) if (tags[b] === tags[a]) n++;
+      s += setPts(n + 1) - setPts(n);
+    }
+    return s;
+  }
+  const countTags = items => { const c = [0, 0, 0, 0, 0, 0]; items.forEach(id => c[TI(id)]++); return c; };
+  const ruleAt = (view, round) => RULES[(view.history[round - 1] || {}).rule] || RULES.plain;
+
   function observe(view, mem) {
-    const me = mem.seat, mind = view.players[me].mind, P = PERSONAS[view.players[me].persona];
+    const me = mem.seat, mind = view.players[me].mind, P = PERSONAS[view.players[me].persona], L = levelOf(view);
     const feel = (who, d) => { if (who !== me && who >= 0) mem.affinity[who] = clamp(mem.affinity[who] + d * P.grudge, -5, 5); };
     const note = (round, who, text, bad) => { mem.events.push({ round, who, text, bad }); if (mem.events.length > 3) mem.events.shift(); };
     const mood = (m, round) => {
@@ -65,10 +83,11 @@
           const w = mem.w[e.seat], h = mem.honesty[e.seat];
           if (e.seat !== me) {
             const t = c.item === undefined ? -1 : TI(c.item), face = t < 0 ? 0 : ITEMS[c.item].face;
-            if (c.kind === 'want') bump(w, m => Math.exp(0.25 * h * m[t]));
-            if (c.kind === 'nowant') bump(w, m => Math.exp(-0.25 * h * m[t]));
+            if (c.kind === 'want') bump(w, m => Math.exp(L.want * h * m[t]));
+            if (c.kind === 'nowant') bump(w, m => Math.exp(-L.want * h * m[t]));
             if (c.kind === 'offer') bump(w, m => sig(face + m[t] - c.coins));
           }
+          if (c.kind === 'offer') mem.offers = mem.offers.filter(o => o.round === e.round && !(o.seat === e.seat && o.item === c.item)).concat({ round: e.round, seat: e.seat, item: c.item, coins: c.coins });
           if (c.kind === 'promise') { mem.promises = mem.promises.filter(p => !(p.from === e.seat && p.to === c.target)); mem.promises.push({ from: e.seat, to: c.target, round: e.round }); }
           if (c.kind === 'expose') {
             if (e.seat === me) mem.exposed.push(c.target);
@@ -76,8 +95,8 @@
           }
         });
       } else if (d.type === 'propose') {
-        mem.prop = Object.assign({ draft: d.draft, items: d.items, next: d.next, round: e.round }, d.proposal);
-        if (e.seat !== me) mem.prop.alloc.forEach((o, k) => { if (o === e.seat) { const t = TI(d.items[k]); bump(mem.w[o], m => Math.exp(0.35 * m[t])); } });
+        mem.prop = Object.assign({ draft: d.draft, items: d.items, next: d.next, round: e.round, cnt: G.ownedBefore(view, e.round).map(countTags), rule: ruleAt(view, e.round) }, d.proposal);
+        if (e.seat !== me) mem.prop.alloc.forEach((o, k) => { if (o === e.seat) { const t = TI(d.items[k]); bump(mem.w[o], m => Math.exp(L.own * m[t])); } });
       } else if (d.type === 'answer') {
         if (d.holder === me) {
           if (d.honor) { feel(d.signer, 1); note(e.round, d.signer, name(d.signer) + '还了我人情', false); }
@@ -86,12 +105,13 @@
       } else if (d.type === 'vote') {
         const p = mem.prop, who = e.seat;
         if (who !== me && !d.forced) {
-          const tags = p.items.map(TI), faces = p.items.map(i => ITEMS[i].face);
+          const tags = p.items.map(TI), faces = p.items.map(i => ITEMS[i].face + (ITEMS[i].burden ? p.rule.haul : 0));
+          const sets = tags.map(t => setGain(p.cnt[who], [t])), setGot = setGain(p.cnt[who], tags.filter((_, k) => p.alloc[k] === who));
           const extra = p.coins[who] + iouNet(p, view.ious, who, p.round), plus = p.next === who ? 2 : 0;
           bump(mem.w[who], m => {
-            let g = extra, tot = 0;
-            for (let k = 0; k < 4; k++) { const v = faces[k] + m[tags[k]]; tot += v; if (p.alloc[k] === who) g += v; }
-            return sig((d.yes ? 0.5 : -0.5) * (g - (tot / 5 - 1 + plus)));
+            let g = extra + setGot, tot = 0;
+            for (let k = 0; k < 4; k++) { const v = faces[k] + m[tags[k]]; tot += v + sets[k]; if (p.alloc[k] === who) g += v; }
+            return sig((d.yes ? 1 : -1) * L.seen * (g - (tot / 5 - p.rule.tea + plus)));
           });
         }
         const pr = mem.promises.find(x => x.from === who && x.to === p.seat);
@@ -105,7 +125,7 @@
         if (p.seat === me && who !== me && d.yes && !d.forced) feel(who, 0.3 / P.grudge);
       } else if (d.type === 'result' && d.passed) {
         const p = mem.prop; let best = 0, got = p.coins[me] + iouNet(p, view.ious, me, p.round), any = false, bestId = -1;
-        p.alloc.forEach((o, k) => { if (o === me) { any = true; const v = G.valueOf(mind, p.items[k]); got += v; if (v > best) { best = v; bestId = p.items[k]; } } });
+        p.alloc.forEach((o, k) => { if (o === me) { any = true; const v = G.valueOf(mind, p.items[k]) + setGain(p.cnt[me], [TI(p.items[k])]); got += v; if (v > best) { best = v; bestId = p.items[k]; } } });
         if (best >= 6) { feel(p.seat, best >= 9 ? 2 : 1); mood('smug', e.round); if (p.seat !== me) note(e.round, p.seat, `${name(p.seat)}把${ITEMS[bestId].name}分给我`, false); }
         else if (!any && got <= 0 && p.seat !== me) { feel(p.seat, -1); mood('angry', e.round); note(e.round, p.seat, name(p.seat) + '把我晾在一边', true); }
         else if (got < -1) mood('angry', e.round);
@@ -114,7 +134,7 @@
     // 局势：明显落后则焦虑，回升则平静
     const scores = ALL.map(i => {
       const mods = i === me ? TAGS.map(t => G.modOf(mind, t)) : estimate(mem.w[i]).mods;
-      return view.players[i].coins + view.players[i].items.reduce((s, id) => s + ITEMS[id].face + mods[TI(id)], 0);
+      return view.players[i].coins + view.players[i].items.reduce((s, id) => s + ITEMS[id].face + mods[TI(id)], 0) + G.setBonus(view.players[i].items);
     });
     const avg = scores.reduce((a, b) => a + b, 0) / 5;
     if (mem.emotion === 'calm' && view.round >= 2 && scores[me] < avg - 4) mem.emotion = 'anxious';
@@ -127,17 +147,34 @@
     const me = mem.seat, mind = view.players[me].mind;
     const items = view.table;
     const mods = ALL.map(i => i === me ? TAGS.map(t => G.modOf(mind, t)) : estimate(mem.w[i]).mods);
-    const val = ALL.map(i => items.map(id => ITEMS[id].face + mods[i][TI(id)]));
+    const rule = RULES[view.rule] || RULES.plain, L = levelOf(view), tags = items.map(TI);
+    const cnt = G.ownedBefore(view, view.round).map(countTags);
+    // val 只含物件本身；worth 另算单独拿到时的成套增量
+    const val = ALL.map(i => items.map((id, k) => ITEMS[id].face + mods[i][tags[k]] + (ITEMS[id].burden ? rule.haul : 0)));
+    const worth = ALL.map(i => val[i].map((v, k) => v + setGain(cnt[i], [tags[k]])));
     const next = view.draft === 1 ? G.left(view.leader) : -1;
-    const base = ALL.map(i => val[i].reduce((a, b) => a + b, 0) / 5 - 1 + (i === next ? 2 : 0) + TUNE.base);
+    const lot = ALL.map(i => worth[i].reduce((a, b) => a + b, 0) / 5 - Math.min(rule.tea, view.players[i].coins));
+    const base = ALL.map(i => lot[i] + (i === next ? 2 : 0) + TUNE.base);
+    const cx = { me, mind, items, tags, cnt, val, worth, base, next, rule, draft: view.draft, threat: threats(view, mem, L), dup: new Set(tags).size < tags.length };
     base[me] += P.base;
     if (next >= 0 && next !== me && mem.affinity[next] <= -1.5) base[me] -= 1;
     if (mem.emotion === 'anxious') base[me] -= 0.15 * Math.abs(base[me]);
-    return { me, mind, items, val, base, next };
+    return cx;
+  }
+  // 谁最可能赢：按已知局势给每位对手一个提防权重，越到后面越在意
+  function threats(view, mem, L) {
+    if (!L.threat || !mem.scores) return null;
+    const s = mem.scores, e = s.map((x, i) => i === mem.seat ? 0 : Math.exp((x - s[mem.seat]) / 5)), sum = e.reduce((a, b) => a + b, 0);
+    return e.map(x => x / sum * L.threat * (0.4 + 0.3 * (view.round - 1)));
   }
   function gainOf(cx, p, i, view) {
     let s = p.coins[i];
-    for (let k = 0; k < 4; k++) if (p.alloc[k] === i) s += cx.val[i][k];
+    let first = -1, multi = false;
+    for (let k = 0; k < 4; k++) if (p.alloc[k] === i) { s += cx.worth[i][k]; if (first < 0) first = k; else multi = true; }
+    if (multi && cx.dup) { // 同标签一次拿两件以上，成套增量要连着算
+      const got = [], one = []; for (let k = 0; k < 4; k++) if (p.alloc[k] === i) { got.push(cx.tags[k]); one.push(setGain(cx.cnt[i], [cx.tags[k]])); }
+      s += setGain(cx.cnt[i], got) - one.reduce((a, b) => a + b, 0);
+    }
     return p.ious.length ? s + iouNet(p, view.ious, i, view.round) : s;
   }
 
@@ -153,20 +190,32 @@
   }
 
   /* —— 提案搜索 —— */
+  // 每位表亲对提案人的牵连：欠条、许诺、本轮出价。整轮搜索只算一次
+  function leanings(view, mem, me) {
+    return {
+      iou: ALL.map(i => view.ious.filter(u => u.holder === me && u.signer === i).map(u => u.id)),
+      promise: ALL.map(i => mem.promises.some(x => x.from === i && x.to === me)),
+      offer: ALL.map(i => mem.offers.filter(o => o.round === view.round && o.seat === i))
+    };
+  }
   function evalProposal(view, mem, P, cx, p) {
     const me = cx.me, gain = ALL.map(i => gainOf(cx, p, i, view)), mine = gain[me];
     let pay = 1, nPay = 0, all = 1, dist = [1, 0, 0, 0, 0];
     const acc = [1, 1, 1, 1, 1];
+    const F = cx.lean || (cx.lean = leanings(view, mem, me));
     for (const i of ALL) {
       if (i === me) continue;
       const g = gain[i];
       let a = sig((g - cx.base[i] - 0.15 * Math.max(0, mine - g)) / TUNE.estT);
-      if (p.coins[i] >= -3 && view.ious.some(u => u.holder === me && u.signer === i && !p.ious.some(t => t.id === u.id))) a += (1 - a) * 0.35;
+      if (p.coins[i] >= -3 && F.iou[i].length && (!p.ious.length || F.iou[i].some(id => !p.ious.some(t => t.id === id)))) a += (1 - a) * 0.35;
+      // 对方当众许过诺、出过价，就更可能点头；信几分看以往说话算不算数
+      if (F.promise[i]) a += (1 - a) * TUNE.trust * mem.honesty[i];
+      if (p.coins[i] < 0 && F.offer[i].some(o => o.coins >= -p.coins[i] && p.alloc[cx.items.indexOf(o.item)] === i)) a += (1 - a) * TUNE.trust * mem.honesty[i];
       acc[i] = a; all *= a;
       if (p.coins[i] < 0 || p.ious.some(t => t.from === i)) { pay *= a; nPay++; }
       else for (let k = 4; k >= 0; k--) dist[k] = dist[k] * (1 - a) + (k ? dist[k - 1] * a : 0);
     }
-    let enough = 0; for (let k = Math.max(0, 2 - nPay); k < 5; k++) enough += dist[k];
+    let enough = 0; for (let k = Math.max(0, cx.rule.need - 1 - nPay); k < 5; k++) enough += dist[k];
     const pass = pay * enough;
     let bonus = 0;
     ALL.forEach(i => { if (i !== me) bonus += 0.05 * mem.affinity[i] * P.grudge * clamp(gain[i], -4, 8); });
@@ -177,24 +226,30 @@
     if (P.fair) bonus += P.fair * Math.min(...gs);
     if (P.thrift) bonus += P.thrift * p.coins[me];
     if (P.sentiment) p.alloc.forEach((o, k) => { if (o !== me) bonus += P.sentiment * (cx.val[o][k] - ITEMS[cx.items[k]].face); });
+    if (cx.threat) for (const i of ALL) if (i !== me) bonus -= cx.threat[i] * (gain[i] - cx.base[i]);
+    if (cx.draft === 1) bonus += cx.rule.first;
     if (P.rival) bonus -= P.rival * Math.max(0, ...gs);
-    return { u: mine * pass + all * 6 + (1 - pass) * Math.max(0, cx.base[me]) + bonus * pass, pass, all, mine, acc };
+    return { u: mine * pass + all * (cx.rule.uni + 4) + (1 - pass) * Math.max(0, cx.base[me]) + bonus * pass, pass, all, mine, acc };
   }
 
+  // 枚举 625 种分法，各配几种补差价的办法
   function searchProposals(view, mem, P) {
     const cx = context(view, mem, P), me = cx.me, others = ALL.filter(i => i !== me), out = [];
     const coins = view.players.map(p => p.coins);
     for (let code = 0; code < 625; code++) {
       const alloc = [code % 5, Math.floor(code / 5) % 5, Math.floor(code / 25) % 5, Math.floor(code / 125)];
       const g = [0, 0, 0, 0, 0];
-      alloc.forEach((o, k) => { g[o] += cx.val[o][k]; });
+      alloc.forEach((o, k) => { g[o] += cx.worth[o][k]; });
+      const bid = [0, 0, 0, 0, 0]; let bids = false;
+      mem.offers.forEach(o => { if (o.round === view.round && o.seat !== me) { const k = cx.items.indexOf(o.item); if (k >= 0 && alloc[k] === o.seat) { bid[o.seat] = Math.min(o.coins, coins[o.seat]); bids = true; } } });
       const gap = ALL.map(i => cx.base[i] + P.margin - g[i]);
       const order = others.slice().sort((a, b) => gap[a] - gap[b]);
-      for (const mode of [2, 4]) for (const ask of (P.ask ? [0, P.ask] : [0])) {
+      for (const mode of [2, 4]) for (const ask of (P.ask ? (bids ? [0, P.ask, 'bid'] : [0, P.ask]) : [0])) {
         const d = [0, 0, 0, 0, 0]; let asked = false;
-        if (ask) for (const i of others) if (gap[i] < -4) { const t = Math.min(ask, 3, Math.floor(-gap[i] - 3), coins[i]); if (t > 0) { d[i] = -t; asked = true; } }
+        if (ask === 'bid') { for (const i of others) if (bid[i]) { d[i] = -bid[i]; asked = true; } }
+        else if (ask) for (const i of others) if (gap[i] < -4) { const t = Math.min(ask, 3, Math.floor(-gap[i] - 3), coins[i]); if (t > 0) { d[i] = -t; asked = true; } }
         if (ask && !asked) continue;
-        for (let n = 0; n < mode; n++) { const need = Math.ceil(gap[order[n]] - 0.25); if (need > 0) d[order[n]] += need; }
+        for (let n = 0; n < mode; n++) { const need = Math.ceil(gap[order[n]] - 0.25); if (need > 0 && !(ask === 'bid' && bid[order[n]])) d[order[n]] += need; }
         if (mode === 4 && order.slice(2).every(i => Math.ceil(gap[i] - 0.25) <= 0)) continue; // 与拉拢两人相同
         d[me] = 0; d[me] = -d.reduce((a, b) => a + b, 0);
         if (coins[me] + d[me] < 0) continue;
@@ -226,21 +281,23 @@
     const mine = gainOf(cx, p, me, view), theirs = gainOf(cx, p, p.seat, view);
     const envy = P.envy * (mem.emotion === 'angry' ? 1.15 : 1) * Math.max(0, theirs - mine);
     const promised = mem.promises.some(x => x.from === me && x.to === p.seat) ? 2 * P.honesty : 0;
+    const danger = cx.threat ? ALL.reduce((t, i) => i === me ? t : t + cx.threat[i] * (gainOf(cx, p, i, view) - cx.base[i]), 0) : 0;
     // 家和奖只有全票才发：按其余人点头的估计概率折算自己那 2 枚
     let all = 1;
     ALL.forEach(i => { if (i !== me && i !== p.seat) all *= sig((gainOf(cx, p, i, view) - cx.base[i]) / TUNE.estT); });
-    const net = mine - cx.base[me] + 0.3 * mem.affinity[p.seat] - envy + promised + 2 * all + TUNE.vote;
+    const net = mine - cx.base[me] + 0.3 * mem.affinity[p.seat] - envy + promised + cx.rule.uni * all + TUNE.vote - danger;
     const pays = G.payersOf(p, view.ious).includes(me);
     return { cx, mine, theirs, envy, net, pays, promised };
   }
   function whyVote(view, mem, j, yes, rng) {
     const p = view.proposal, me = j.cx.me, S = view.players;
-    const got = p.alloc.map((o, k) => ({ id: j.cx.items[k], v: j.cx.val[me][k], o })).filter(x => x.o === me);
-    const best = got.slice().sort((a, b) => b.v - a.v)[0], junk = got.find(x => ITEMS[x.id].burden);
+    const got = p.alloc.map((o, k) => ({ id: j.cx.items[k], v: j.cx.worth[me][k], set: setGain(j.cx.cnt[me], [j.cx.tags[k]]), o })).filter(x => x.o === me);
+    const best = got.slice().sort((a, b) => b.v - a.v)[0], junk = got.find(x => ITEMS[x.id].burden && x.v < 0);
     const c = [];
     const slots = { 目标: S[p.seat].name };
     if (yes) {
       if (best && best.v > 0) { c.push('item'); slots.物件 = ITEMS[best.id].name; }
+      const pair = got.find(x => x.set > 0); if (pair) { c.push('set'); slots.标签 = ITEMS[pair.id].tag; }
       if (p.coins[me] > 0) { c.push('coin'); slots.数字 = cn(p.coins[me]); }
       if (p.ious.some(t => t.to === me)) c.push('iou');
       if (!c.length && mem.affinity[p.seat] >= 1) c.push('friend');
@@ -264,10 +321,10 @@
     const cx = context(view, mem, P), me = cx.me, coins = view.players[me].coins, c = [];
     const lying = rng() < (1 - P.honesty) * 0.6;
     cx.items.forEach((id, k) => {
-      const it = ITEMS[id], m = G.modOf(cx.mind, it.tag), v = it.face + m;
-      if (v > 0 && m >= 0) c.push({ claim: { kind: 'want', item: id }, u: m * 0.6 + 0.4 + v * 0.05, why: `${it.name}对我值 ${v} 分` });
-      if (v >= 6 && coins >= 2) c.push({ claim: { kind: 'offer', item: id, coins: clamp(Math.round(v * 0.4), 1, Math.min(5, coins)) }, u: m * 0.55 + 0.3, why: `${it.name}值 ${v} 分，出点钱也划算` });
-      if (m < 0 || it.burden) c.push({ claim: { kind: 'nowant', item: id }, u: -m * 0.5 + (it.burden ? 1.1 : 0.2), why: `${it.name}对我只值 ${v} 分` });
+      const it = ITEMS[id], m = G.modOf(cx.mind, it.tag), set = setGain(cx.cnt[me], [cx.tags[k]]), v = cx.worth[me][k], tip = set ? `（凑套 +${set}）` : '';
+      if (v > 0 && m + set >= 0) c.push({ claim: { kind: 'want', item: id }, u: (m + set) * 0.6 + 0.4 + v * 0.05, why: `${it.name}对我值 ${v} 分${tip}` });
+      if (v >= 6 && coins >= 2) c.push({ claim: { kind: 'offer', item: id, coins: clamp(Math.round(v * 0.4), 1, Math.min(5, coins)) }, u: (m + set) * 0.55 + 0.3, why: `${it.name}值 ${v} 分${tip}，出点钱也划算` });
+      if (v < 0 || (m < 0 && !set)) c.push({ claim: { kind: 'nowant', item: id }, u: -m * 0.5 + (it.burden ? 1.1 : 0.2), why: `${it.name}对我只值 ${v} 分` });
       if (lying && m >= 2 && !it.burden) c.push({ claim: { kind: 'nowant', item: id }, u: 2.6, why: `故意压低兴趣，其实${it.name}对我值 ${v} 分` });
       if (lying && m <= 0 && it.face >= 5) c.push({ claim: { kind: 'want', item: id }, u: 1.9, why: `虚晃一枪，${it.name}对我只值 ${v} 分` });
     });
@@ -298,6 +355,7 @@
       if (c.tag) slots.标签 = c.tag;
       if (c.kind === 'chat') {
         if (view.leader !== me && view.leader >= 0) slots.主事 = S[view.leader].name;
+        if (view.rule && view.rule !== 'plain') slots.家规 = RULES[view.rule].name;
         const e = mem.events[mem.events.length - 1];
         if (e) { slots.轮次 = cn(e.round).replace('两', '二'); slots.事件 = e.text; }
       }
@@ -312,7 +370,7 @@
   /* —— 统一入口 —— */
   function decide(view, mem, P, rng, speech) {
     observe(view, mem);
-    const me = mem.seat, S = view.players, temp = TEMP[(view.options || {}).difficulty] || TEMP.normal;
+    const me = mem.seat, S = view.players, temp = levelOf(view).temp;
     const talk = (intent, slots) => D.pick(intent, { seat: me, persona: P.key, emotion: mem.emotion, slots: slots || {} }, speech, rng);
 
     if (view.phase === 'speak') {
@@ -340,8 +398,8 @@
       const opts = view.legal.filter(a => a.iou !== null).map(a => {
         const u = view.ious.find(x => x.id === a.iou), i = u.signer;
         const no = 1 - sig((gainOf(j.cx, p, i, view) - j.cx.base[i]) / TUNE.estT);
-        // 对方本想反对：六成履约换来关键票，四成赔 3 枚
-        const pen = Math.min(3, S[i].coins);
+        // 对方本想反对：六成履约换来关键票，四成赔钱
+        const pen = Math.min(j.cx.rule.pen, S[i].coins);
         const v = no * (0.6 * 0.45 * good + 0.4 * pen) - iouGain(view.round) * 0.8;
         return { a, i, u, no, v: good < 0 && view.round < ROUNDS ? -9 : v };
       }).sort((a, b) => b.v - a.v);
@@ -352,7 +410,7 @@
       return { action: { type: 'call', seat: me, iou: null }, say: '', reason: '条子先留着' };
     }
     if (view.phase === 'answer') {
-      const j = judge(view, mem, P), h = view.pendingCall.holder, pen = Math.min(3, S[me].coins);
+      const j = judge(view, mem, P), h = view.pendingCall.holder, pen = Math.min(j.cx.rule.pen, S[me].coins);
       // 赖账代价：铜钱 + 交情；履约代价：方案对自己的损失 × 这一票的分量
       const x = pen + 1 + 0.25 * mem.affinity[h] + (P.honesty - 0.6) * 2 + 0.65 * j.net;
       const honor = rng() < sig(x / (temp * 1.5));
@@ -383,12 +441,14 @@
   }
 
   /* —— 一桌 AI：各座位记忆独立，只共用「说过哪些模板」的去重表 —— */
-  function createTable(seed) {
+  // opt.levels 可给每席单独定难度，供混桌对战测试
+  function createTable(seed, opt) {
     const stream = tag => { const st = { rngState: G.hashSeed('ai|' + seed + '|' + tag) }; return () => G.rand(st); };
     const mems = ALL.map(createMemory), rngs = ALL.map(i => stream(i)), rngT = stream('table'), speech = D.createSpeech(), plan = {};
 
+    const viewOf = (state, i) => { const v = G.viewFor(state, i); if (opt && opt.levels) v.options = { difficulty: opt.levels[i] }; return v; };
     function decideFor(state, seat) {
-      const view = G.viewFor(state, seat), P = PERSONAS[view.players[seat].persona];
+      const view = viewOf(state, seat), P = PERSONAS[view.players[seat].persona];
       const r = decide(view, mems[seat], P, rngs[seat], speech);
       if (!r) return null;
       r.action.say = r.say; r.action.reason = r.reason;
@@ -404,7 +464,7 @@
           plan[state.round] = -1;
           const last = G.left(state.turn, 4), c = ALL.filter(i => i !== state.turn && i !== last && i !== human);
           const i = c[Math.floor(rngT() * c.length)];
-          observe(G.viewFor(state, i), mems[i]);
+          observe(viewOf(state, i), mems[i]);
           const say = D.pick('interject', { seat: i, persona: state.players[i].persona, emotion: mems[i].emotion, slots: { 目标: state.players[last].name } }, speech, rngs[i]);
           if (say) return { type: 'interject', seat: i, say };
         }
@@ -422,16 +482,23 @@
     }
     // kk 的表态预览：换一句就换一颗种子
     function preview(state, seat, claims, salt) {
-      const view = G.viewFor(state, seat); observe(view, mems[seat]);
+      const view = viewOf(state, seat); observe(view, mems[seat]);
       const st = { rngState: G.hashSeed('kk|' + state.log.length + '|' + JSON.stringify(claims) + '|' + salt) };
       return sentence(view, mems[seat], claims, speech, () => G.rand(st), true);
     }
-    return { next, decideFor, preview, mems, speech };
+    // 探口风：只凭这一席看得到的信息，估每位表亲点头的机会
+    function sound(state, seat, p) {
+      const view = viewOf(state, seat), mem = mems[seat], P = PERSONAS[view.players[seat].persona]; observe(view, mem);
+      const ious = p.ious.map(t => { const u = view.ious.find(x => x.id === t.id); return { id: u.id, from: u.holder, to: t.to, signer: u.signer }; });
+      const r = evalProposal(view, mem, P, context(view, mem, P), { alloc: p.alloc, coins: p.coins, ious });
+      return { acc: r.acc, pass: r.pass };
+    }
+    return { next, decideFor, preview, sound, mems, speech };
   }
   function closing(state) {
     const st = { rngState: G.hashSeed('end|' + state.seed) }, rng = () => G.rand(st), sp = D.createSpeech(), rk = state.result.ranking;
     return ALL.map(i => D.pick(state.result.winners.includes(i) ? 'end_win' : rk.indexOf(i) >= 3 ? 'end_low' : 'end_mid', { seat: i, persona: state.players[i].persona, emotion: 'calm', slots: {} }, sp, rng));
   }
 
-  NS.ai = { createMemory, observe, decide, createTable, closing, searchProposals, estimate, TUNE };
+  NS.ai = { createMemory, observe, decide, createTable, closing, searchProposals, estimate, TUNE, LEVEL };
 })(typeof window !== 'undefined' ? window : globalThis);

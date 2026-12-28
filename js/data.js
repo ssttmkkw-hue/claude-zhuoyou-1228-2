@@ -27,18 +27,34 @@
   ];
   const ITEMS = raw.map((r, id) => ({ id, name: r[0], face: r[1], tag: r[2], story: r[3], burden: r[1] < 0 }));
 
+  // 成套：同一标签的旧物凑到两件 +2，三件及以上共 +5；累赘也算件数
+  const setPts = n => n >= 3 ? 5 : n === 2 ? 2 : 0;
+
+  // 家规：第一轮照常，之后每轮翻一张。tea 茶水钱，uni 家和奖，pen 赖账赔付，haul 领累赘的补贴，need 通过票数，first 一稿通过时主事人所得
+  const BASE = { name: '照常', desc: '三票通过，抓阄每人付 1 枚。', tea: 1, uni: 2, pen: 3, haul: 0, need: 3, first: 0 };
+  const rule = o => Object.assign({}, BASE, o);
+  const RULES = {
+    plain: BASE,
+    tea: rule({ name: '茶叶涨价', desc: '谈崩了抓阄，每人要付 3 枚茶水钱。', tea: 3 }),
+    birthday: rule({ name: '外婆生辰', desc: '五票全赞成，家和奖涨到每人 4 枚。', uni: 4 }),
+    ink: rule({ name: '白纸黑字', desc: '拿条子要人情时，赖账要赔 5 枚。', pen: 5 }),
+    junkman: rule({ name: '收旧货的上门', desc: '谁领走累赘，谁得 3 枚补贴。', haul: 3 }),
+    witness: rule({ name: '老邻居作证', desc: '这一轮要四票赞成才算数。', need: 4 }),
+    early: rule({ name: '赶在饭点前', desc: '一稿就通过，主事人得 3 枚。', first: 3 })
+  };
+
   // honesty 只影响嘴上的话；其余参数影响提案与表决
   // fair 照顾最吃亏的人，thrift 省铜钱，sentiment 物归念它的人，rival 不愿别人拿太多
   const PERSONAS = {
     qiulan: { key: 'qiulan', title: '大表姐', name: '秋兰', face: '兰', color: '#2f6b5e', desc: '当家，讲公道', honesty: 0.8, envy: 0.1, base: 0, consensus: 2, margin: 1, ask: 1, iou: 0, own: 0, grudge: 1, promise: 0, expose: 0, fair: 0.5, thrift: 0, sentiment: 0, rival: 0 },
-    jianguo: { key: 'jianguo', title: '二表哥', name: '建国', face: '国', color: '#7a4a21', desc: '精打细算', honesty: 0.7, envy: 0.2, base: 1, consensus: 0, margin: -1, ask: 3, iou: 0.3, own: 0, grudge: 1, promise: 0, expose: 0.3, fair: 0, thrift: 1.2, sentiment: 0, rival: 0 },
+    jianguo: { key: 'jianguo', title: '二表哥', name: '建国', face: '国', color: '#7a4a21', desc: '精打细算', honesty: 0.7, envy: 0.2, base: 0.5, consensus: 0, margin: -1, ask: 3, iou: 0.3, own: 0, grudge: 1, promise: 0, expose: 0.3, fair: 0, thrift: 0.8, sentiment: 0, rival: 0 },
     xiaoman: { key: 'xiaoman', title: '三表姐', name: '小曼', face: '曼', color: '#a0413f', desc: '念旧，藏不住话', honesty: 0.95, envy: 0.15, base: 0, consensus: 0.5, margin: 1, ask: 1, iou: 0, own: 1, grudge: 1, promise: 0, expose: 0.4, fair: 0, thrift: 0, sentiment: 0.15, rival: 0 },
     ajie: { key: 'ajie', title: '四表弟', name: '阿杰', face: '杰', color: '#33598c', desc: '爱起哄，会许愿', honesty: 0.45, envy: 0.15, base: 0, consensus: 0, margin: 1, ask: 1, iou: 1.2, own: 0, grudge: 1, promise: 1.4, expose: 0.5, fair: 0, thrift: -0.05, sentiment: 0, rival: 0 },
     zhixia: { key: 'zhixia', title: '小表妹', name: '知夏', face: '夏', color: '#6b4d85', desc: '安静，记仇', honesty: 0.75, envy: 0.35, base: 0, consensus: 0, margin: 1, ask: 1, iou: 0, own: 0, grudge: 2, promise: -0.4, expose: 0, fair: 0, thrift: 0, sentiment: 0, rival: 0.35 }
   };
   const SEATS = ['qiulan', 'jianguo', 'xiaoman', 'ajie', 'zhixia'];
 
-  NS.data = { TAGS, MODS, ITEMS, PERSONAS, SEATS, ROUNDS: 5, N: 5 };
+  NS.data = { TAGS, MODS, ITEMS, PERSONAS, SEATS, RULES, setPts, ROUNDS: 5, N: 5 };
   NS.data.defaultSeats = () => SEATS.map(k => ({ name: PERSONAS[k].name, persona: k, human: false }));
   const CN = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
   NS.data.cn = n => CN[n] || String(n);
